@@ -1519,6 +1519,11 @@ def build_review_session(
         )
         if node:
             node_to_activity[node] = act.activity_id
+    # Reverse map (first node wins; duplicate IDs were disambiguated
+    # upstream). Used to attach MISSING_DEPENDENCY items to activities.
+    activity_to_node: Dict[str, str] = {}
+    for node, activity_id in node_to_activity.items():
+        activity_to_node.setdefault(activity_id, node)
 
     seen_ids: Dict[str, str] = {}
     for act in activities:
@@ -1702,6 +1707,93 @@ def build_review_session(
                 status=ReviewStatus.PENDING,
                 provenance=provenance,
             ))
+
+    # =========================================================================
+    # Batch C: the visible silence (G2/G9).
+    # The pipeline already produces missing-edge evidence that used to
+    # reach nothing user-visible:
+    #   - topology ISOLATED_NODE activities (no dependency edges at all),
+    #   - promotion-gated rejected dependency candidates,
+    #   - analyzer-level review issues (result.review_issues).
+    # All of it is absorbed into one inspectable metadata list, and the
+    # strongest signal (isolated activities) additionally becomes an
+    # actionable one-sided dependency review item: PENDING items are
+    # inert in apply_review_decisions, ACCEPT/CHANGE_TARGET lets the
+    # reviewer add the missing edge by hand. No fabricated targets.
+    # =========================================================================
+    unified_entries: List[Dict[str, Any]] = []
+    for issue in list(getattr(pipeline_result, "review_issues", []) or []):
+        if isinstance(issue, dict):
+            issue_type = str(issue.get("type", "?"))
+            issue_desc = str(issue.get("description", ""))
+            issue_element = str(issue.get("element_id", ""))
+        else:
+            issue_type = str(getattr(issue, "issue_type", "?"))
+            issue_desc = str(getattr(issue, "description", ""))
+            issue_element = str(getattr(issue, "element_id", ""))
+        unified_entries.append({
+            "source": "analyzer",
+            "type": issue_type,
+            "description": issue_desc,
+            "element_id": issue_element,
+        })
+    for vdep in list(getattr(report, "rejected_candidates", []) or []):
+        unified_entries.append({
+            "source": "rejected_dependency",
+            "type": "promotion_gates_failed",
+            "arrow_id": getattr(vdep, "arrow_id", None),
+            "reasons": list(getattr(vdep, "rejection_reasons", []) or []),
+        })
+    topology_report = (
+        metadata.get("topology_report")
+        if isinstance(metadata, dict) else None
+    )
+    isolated_nodes = list(getattr(topology_report, "isolated_nodes", []) or [])
+    for isolated_id in isolated_nodes:
+        unified_entries.append({
+            "source": "topology",
+            "type": "ISOLATED_NODE",
+            "element_id": str(isolated_id),
+        })
+        # The visible signal: one unique, one-sided pending item per
+        # isolated activity that still resolves to a known activity.
+        node = activity_to_node.get(str(isolated_id))
+        if node is None:
+            continue
+        current_id = node_to_activity.get(node)
+        session.dependencies.append(DependencyReview(
+            arrow_id=f"missing_dep::{node}",
+            source_node_id=node,
+            target_node_id=None,
+            current_source_id=current_id,
+            current_target_id=None,
+            proposed_direction=f"{current_id} -> ?" if current_id else None,
+            alternative_direction=None,
+            confidence=0.0,
+            evidence=[ReviewEvidence(
+                source="topology_validation",
+                reference_ids=[str(isolated_id)],
+                description=(
+                    "ISOLATED_NODE: no incoming or outgoing dependency "
+                    "edges in the reconstructed graph"
+                ),
+                confidence=0.0,
+            )],
+            reason=(
+                "MISSING_DEPENDENCY: activity has no dependency edge in "
+                "the reconstructed graph (topology ISOLATED_NODE)"
+            ),
+            status=ReviewStatus.PENDING,
+            provenance=provenance,
+        ))
+    unified_counts: Dict[str, int] = {}
+    for entry in unified_entries:
+        key = str(entry.get("source")) + ":" + str(entry.get("type"))
+        unified_counts[key] = unified_counts.get(key, 0) + 1
+    session.metadata["unified_issues"] = {
+        "entries": unified_entries,
+        "counts": unified_counts,
+    }
 
     calibration_items = (
         list(session.activities) + list(session.durations) + list(session.dependencies)
