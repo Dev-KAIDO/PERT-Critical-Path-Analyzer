@@ -69,6 +69,10 @@ class ReconstructionEngine:
     - Supports both AON and AOA representations
     """
 
+    #: OCR activity-ID reads below this confidence are surfaced for review
+    #: instead of being silently marked CONFIRMED (Batch B / G6).
+    MIN_CONFIRMED_ID_CONFIDENCE: float = 0.55
+
     def __init__(self, confidence_threshold: float = 0.1):
         """
         Initialize the reconstruction engine.
@@ -497,6 +501,7 @@ class ReconstructionEngine:
             evidence_traces: List[EvidenceTrace] = []
             id_source = IDSource.SPATIAL_INFERENCE
             status = ActivityStatus.INFERRED
+            id_confidence = 0.0
 
             # Shape evidence
             evidence_traces.append(EvidenceTrace(
@@ -515,6 +520,7 @@ class ReconstructionEngine:
                     label = nr.best_activity_id
                     id_source = IDSource.REGION_OCR
                     status = ActivityStatus.CONFIRMED
+                    id_confidence = float(nr.best_activity_id_confidence)
                     evidence_traces.append(EvidenceTrace(
                         source_phase="region_ocr_id",
                         source_ids=[candidate.node_id],
@@ -555,14 +561,16 @@ class ReconstructionEngine:
                             status = ActivityStatus.CONFIRMED
 
             # PRIORITY 2: Spatial association (full-image OCR → shape mapping)
-            # Only use if region OCR did NOT provide an ID
-            if not label and association_result:
+            # Region OCR is authoritative for the ID, but it does not always
+            # read the duration. Association still fills whichever field is
+            # missing, so a good ID no longer costs us the duration.
+            if (not label or duration <= 0) and association_result:
                 _, assoc_label, assoc_duration, assoc_evidence = (
                     self._find_text_for_shape(
                         candidate, association_result, text_map
                     )
                 )
-                if assoc_label:
+                if assoc_label and not label:
                     # Validate: full-image OCR text must be plausible as activity ID
                     plausible = self._is_plausible_activity_id(assoc_label)
                     if plausible:
@@ -602,6 +610,10 @@ class ReconstructionEngine:
             if extracted_id:
                 if duration > 0:
                     status = ActivityStatus.CONFIRMED
+                    # An ID read by OCR is only silently confirmed when the
+                    # read is trustworthy; otherwise it stays reviewable.
+                    if 0.0 < id_confidence < self.MIN_CONFIRMED_ID_CONFIDENCE:
+                        status = ActivityStatus.REVIEW_REQUIRED
                 else:
                     status = ActivityStatus.REVIEW_REQUIRED
                     id_source = IDSource.OCR_HIGH_CONFIDENCE
@@ -614,6 +626,14 @@ class ReconstructionEngine:
             warnings: List[str] = []
             if duration <= 0:
                 warnings.append("No duration detected")
+            if (
+                extracted_id
+                and 0.0 < id_confidence < self.MIN_CONFIRMED_ID_CONFIDENCE
+            ):
+                warnings.append(
+                    f"Low-confidence activity ID '{extracted_id}' "
+                    f"(conf={id_confidence:.2f}); verify identity"
+                )
             if not extracted_id:
                 warnings.append("Activity ID inferred from spatial position (no OCR)")
             if status == ActivityStatus.REVIEW_REQUIRED:
@@ -1458,16 +1478,37 @@ class ReconstructionEngine:
                 id_to_acts[aid] = []
             id_to_acts[aid].append(act)
 
+        used_ids = {act.activity_id for act in diagram.activities}
+
         for aid, acts in id_to_acts.items():
             if len(acts) <= 1 or aid.startswith("INFERRED_"):
                 continue
             acts.sort(key=lambda a: (round(a.position[1] / 40.0), a.position[0]))
+            # Renaming must stay visible: a duplicate label means the OCR
+            # identity is ambiguous, so record a reviewable issue too.
+            diagram.ambiguities.append(AmbiguityIssue(
+                ambiguity_type=AmbiguityType.DUPLICATE_LABEL,
+                description=(
+                    f"Duplicate activity id '{aid}' on {len(acts)} nodes; "
+                    f"renamed with spatial suffixes and needs identity review"
+                ),
+                involved_ids=[act.activity_id for act in acts],
+                severity=ValidationSeverity.WARNING,
+            ))
             for idx, act in enumerate(acts):
-                new_id = f"{aid}_{idx + 1}"
+                suffix = idx + 1
+                new_id = f"{aid}_{suffix}"
+                # Global uniqueness: never collide with an id that already
+                # exists elsewhere in the diagram (e.g. a real "A_1").
+                while new_id in used_ids and new_id != act.activity_id:
+                    suffix += 1
+                    new_id = f"{aid}_{suffix}"
                 old_id = act.activity_id
                 act.activity_id = new_id
                 if act.label == old_id:
                     act.label = new_id
+                used_ids.discard(old_id)
+                used_ids.add(new_id)
                 for dep in diagram.dependencies:
                     if dep.source_id == old_id:
                         dep.source_id = new_id

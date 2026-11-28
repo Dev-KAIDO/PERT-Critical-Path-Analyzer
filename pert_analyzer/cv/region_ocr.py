@@ -103,6 +103,22 @@ class RegionOCRConfig:
     duration_crop_left: float = 0.0
     duration_crop_right: float = 1.0
 
+    # Tight single-character ID zones (Batch B).  The body zone covers the
+    # top of the node body; the header zone covers the coloured band that
+    # some templates draw *above* the detected body (e.g. Arabic AON
+    # layouts), where the printed Latin activity letter lives.
+    id_zone_left: float = 0.20
+    id_zone_right: float = 0.80
+    body_zone_top: float = 0.02
+    body_zone_bottom: float = 0.45
+    header_zone_top: float = -0.36
+    header_zone_bottom: float = 0.0
+    id_zone_psm: int = 10
+    # Only high-confidence single letters from these zones are trusted.
+    id_zone_min_confidence: float = 0.55
+    # A header zone is only read when it is actually a dark band.
+    header_zone_max_mean_gray: float = 150.0
+
     # Sub-crop upscaling
     sub_crop_scale: int = 3
 
@@ -125,6 +141,10 @@ class NodeOCRResult:
     # Sub-crop OCR results
     id_sub_crop_regions: List[OCRTextRegion] = field(default_factory=list)
     duration_sub_crop_regions: List[OCRTextRegion] = field(default_factory=list)
+    # Tight single-character ID zone reads.  Kept out of ``regions`` on
+    # purpose: a glyph like "I" is often read as "1" by single-char PSM,
+    # and feeding it to the numeric extractor corrupted durations.
+    id_zone_regions: List[OCRTextRegion] = field(default_factory=list)
 
 
 class RegionOCRProcessor:
@@ -226,6 +246,28 @@ class RegionOCRProcessor:
                     if parsed:
                         region.is_numeric = True
                         region.parsed_value = parsed[0].value
+
+            # 5b. Tight single-character ID zones (Batch B).  A wide ID
+            #     crop mixes the printed letter with the title line, so
+            #     Tesseract returns words instead of the letter.  Two
+            #     narrow centre bands are read with single-char PSM:
+            #     the body top (letter inside the box) and the header band
+            #     above the box (letter drawn on a coloured title bar).
+            for zone_name, (top_frac, bottom_frac) in (
+                ("body", (self.config.body_zone_top, self.config.body_zone_bottom)),
+                ("header", (self.config.header_zone_top, self.config.header_zone_bottom)),
+            ):
+                zone_crop, zone_bbox = self._extract_zone_crop(
+                    image, node.bounding_box, top_frac, bottom_frac
+                )
+                if zone_crop is None:
+                    continue
+                if zone_name == "header" and not self._is_dark_band(zone_crop):
+                    continue
+                zone_regions = self._run_id_zone_ocr(
+                    zone_crop, zone_bbox, zone_name
+                )
+                result.id_zone_regions.extend(zone_regions)
 
             # 6. Deduplicate and rank results
             result.regions = self._deduplicate_regions(all_regions)
@@ -362,6 +404,107 @@ class RegionOCRProcessor:
 
                 except (OCREngineError, Exception):
                     continue
+
+        return regions
+
+    def _extract_zone_crop(
+        self,
+        image: np.ndarray,
+        bbox: BoundingBox,
+        top_frac: float,
+        bottom_frac: float,
+    ) -> Tuple[Optional[np.ndarray], Optional[BoundingBox]]:
+        """Crop a narrow centre band of a node for single-char ID OCR.
+
+        Fractions are relative to the node's bounding box; negative values
+        reach above the box (header band).  Returns ``(crop, image_bbox)``
+        in original-image coordinates.
+        """
+        h_img, w_img = image.shape[:2]
+        x1 = int(bbox.x + self.config.id_zone_left * bbox.width)
+        x2 = int(bbox.x + self.config.id_zone_right * bbox.width)
+        y1 = int(bbox.y + top_frac * bbox.height)
+        y2 = int(bbox.y + bottom_frac * bbox.height)
+        x1, y1 = max(0, x1), max(0, y1)
+        x2, y2 = min(w_img, x2), min(h_img, y2)
+        if x2 - x1 < 8 or y2 - y1 < 8:
+            return None, None
+        zone = image[y1:y2, x1:x2]
+        return zone, BoundingBox(
+            x=float(x1), y=float(y1),
+            width=float(x2 - x1), height=float(y2 - y1),
+        )
+
+    def _is_dark_band(self, zone: np.ndarray) -> bool:
+        """True when the zone looks like a coloured header bar."""
+        if zone.size == 0:
+            return False
+        gray = (
+            cv2.cvtColor(zone, cv2.COLOR_BGR2GRAY)
+            if zone.ndim == 3
+            else zone
+        )
+        return float(gray.mean()) < self.config.header_zone_max_mean_gray
+
+    def _run_id_zone_ocr(
+        self,
+        zone: np.ndarray,
+        zone_bbox: Optional[BoundingBox],
+        zone_name: str,
+    ) -> List[OCRTextRegion]:
+        """Run single-character OCR on a tight ID zone and map coordinates."""
+        regions: List[OCRTextRegion] = []
+        if zone_bbox is None or zone.size == 0:
+            return regions
+
+        gray = (
+            cv2.cvtColor(zone, cv2.COLOR_BGR2GRAY)
+            if zone.ndim == 3
+            else zone
+        )
+        scale = max(self.config.sub_crop_scale, 4)
+        upscaled = cv2.resize(
+            gray, None, fx=scale, fy=scale,
+            interpolation=cv2.INTER_CUBIC,
+        )
+        _, otsu = cv2.threshold(
+            upscaled, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU
+        )
+        variants = {"gray": upscaled, "otsu": otsu}
+
+        for variant_name, image in variants.items():
+            try:
+                config = OCRConfig(
+                    psm=self.config.id_zone_psm,
+                    oem=self.config.oem,
+                    min_confidence=self.config.min_confidence,
+                )
+                raw_regions = self.ocr_engine.recognize(image, config)
+            except (OCREngineError, Exception):
+                continue
+
+            sub_h, sub_w = image.shape[:2]
+            scale_x = zone_bbox.width / max(sub_w, 1)
+            scale_y = zone_bbox.height / max(sub_h, 1)
+            for region in raw_regions:
+                text = region.text.strip()
+                if len(text) != 1 or not text.isalpha():
+                    continue
+                region.text = text.upper()
+                region.bounding_box = BoundingBox(
+                    x=zone_bbox.x + region.bounding_box.x * scale_x,
+                    y=zone_bbox.y + region.bounding_box.y * scale_y,
+                    width=region.bounding_box.width * scale_x,
+                    height=region.bounding_box.height * scale_y,
+                )
+                region.center = region.bounding_box.center
+                region.source_engine = (
+                    f"id_zone_{zone_name}_{variant_name}_"
+                    f"psm{self.config.id_zone_psm}"
+                )
+                region.metadata["id_zone"] = zone_name
+                region.metadata["id_zone_variant"] = variant_name
+                regions.append(region)
 
         return regions
 
@@ -509,9 +652,17 @@ class RegionOCRProcessor:
         """
         candidates: List[Tuple[str, float, str]] = []  # (id, confidence, source)
 
-        for region in result.regions:
+        id_regions = list(result.regions) + list(result.id_zone_regions)
+
+        for region in id_regions:
             text = region.text.strip()
             source = region.source_engine or "unknown"
+
+            # Tight ID-zone reads are only trusted at high confidence;
+            # a low-confidence single glyph is OCR noise, not an ID.
+            if region.metadata.get("id_zone"):
+                if region.confidence < self.config.id_zone_min_confidence:
+                    continue
 
             # Single character A-Z
             if len(text) == 1 and text.upper() in self.config.activity_id_chars:
@@ -524,11 +675,17 @@ class RegionOCRProcessor:
                     candidates.append((text.upper(), region.confidence, source))
 
         # Also check for digit-to-letter confusions
-        for region in result.regions:
+        for region in id_regions:
             text = region.text.strip()
+            if region.metadata.get("id_zone"):
+                if region.confidence < self.config.id_zone_min_confidence:
+                    continue
             if len(text) == 1 and text in NON_ALPHA_CONFUSIONS:
                 mapped_letter = NON_ALPHA_CONFUSIONS[text]
-                candidates.append((mapped_letter, region.confidence * 0.7, f"{source}_ambiguous"))
+                src = region.source_engine or "unknown"
+                candidates.append(
+                    (mapped_letter, region.confidence * 0.7, f"{src}_ambiguous")
+                )
 
         # Sort by confidence
         candidates.sort(key=lambda x: x[1], reverse=True)

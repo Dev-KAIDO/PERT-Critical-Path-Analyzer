@@ -1452,6 +1452,50 @@ class TestDeterministicInferredIDs:
         assert act.status.value == "confirmed"
         assert act.needs_review is False
 
+    def test_region_ocr_id_does_not_suppress_association_duration(self) -> None:
+        # Batch B regression: a good node-local ID used to skip the whole
+        # association path, which also dropped the duration. The ID and the
+        # duration are now filled independently.
+        from pert_analyzer.cv.region_ocr import NodeOCRResult
+
+        engine = ReconstructionEngine()
+        candidate = _make_candidate(
+            node_id="c1", shape_type=ShapeType.RECTANGLE, source_shape_id="s1"
+        )
+        shape_result = _make_shape_result([candidate])
+
+        dur_region = _make_region(
+            text="6", x=150, y=160, w=30, h=15,
+            text_type=TextType.NUMERIC_CANDIDATE,
+        )
+        assoc = TextAssociation(
+            text_region_id=dur_region.region_id,
+            candidate_target_id=candidate.node_id,
+            target_type=AssociationTargetType.NODE,
+            association_score=0.85,
+            is_best_candidate=True,
+        )
+        assoc_result = _make_association_result([assoc])
+        ocr_result = OCRProcessingResult(
+            regions=[dur_region], engine="mock", image_dimensions=(800, 600)
+        )
+        node_result = NodeOCRResult(
+            node_id="c1",
+            best_activity_id="A",
+            best_activity_id_confidence=0.9,
+        )
+
+        diagram = engine.reconstruct_aon(
+            shape_result,
+            ocr_result=ocr_result,
+            association_result=assoc_result,
+            region_ocr_results=[node_result],
+        )
+        act = diagram.activities[0]
+        assert act.activity_id == "A"
+        assert act.duration == 6.0
+        assert act.status.value == "confirmed"
+
     def test_all_rectangles_produce_activities(self) -> None:
         engine = ReconstructionEngine()
         candidates = [
