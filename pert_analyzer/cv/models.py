@@ -112,6 +112,16 @@ class PreprocessingConfig:
     # Deskew settings
     enable_deskew: bool = True
     deskew_max_angle: float = 15.0
+    #: A skew estimate is only trusted when this share of the axis-aligned
+    #: line weight agrees on one angle (Batch D).  Diagram arrows are
+    #: diagonal by design, so a plain median over "near-horizontal" lines
+    #: reported 13 deg on perfectly straight scans.
+    deskew_min_consensus: float = 0.60
+    #: Lines within this many degrees of the candidate angle count as
+    #: agreeing with it.
+    deskew_consensus_tolerance_deg: float = 1.5
+    #: Deviations below this are treated as no skew at all.
+    deskew_min_angle: float = 0.50
 
     # Output control
     preserve_original: bool = True
@@ -302,7 +312,12 @@ class PreprocessingResult:
     scale_factor: float = 1.0
     was_grayscale_input: bool = False
     rotation_angle: float = 0.0
+    #: True only when the working image was actually rotated.  Detection
+    #: alone is not deskewing, so this stays False until a rotation step
+    #: exists (Batch D).
     was_deskewed: bool = False
+    #: True when a reliable skew was measured but rotation was not applied.
+    skew_detected: bool = False
 
     # Processing info
     processing_config: Optional[PreprocessingConfig] = None
@@ -477,6 +492,12 @@ class ShapeDetectionConfig:
     # Duplicate suppression
     enable_duplicate_suppression: bool = True
     duplicate_distance_threshold: float = 20.0
+
+    # Resolution independence (Batch D): scale the pixel thresholds above to
+    # the image being processed instead of treating them as absolute.
+    relative_thresholds: bool = False
+    threshold_reference_dim: int = 752
+    allow_threshold_upscale: bool = False
 
     def validate(self) -> List[str]:
         """Validate configuration and return issues."""
@@ -690,6 +711,12 @@ class ArrowDetectionConfig:
     # Confidence thresholds
     min_line_confidence: float = 0.1
     min_arrow_confidence: float = 0.10
+
+    # Resolution independence (Batch D): scale pixel thresholds/tolerances to
+    # the processed image instead of treating them as absolute.
+    relative_thresholds: bool = False
+    threshold_reference_dim: int = 752
+    allow_threshold_upscale: bool = False
 
     def validate(self) -> List[str]:
         """Validate configuration and return issues."""

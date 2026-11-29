@@ -246,37 +246,57 @@ class ShapeDetector(ShapeDetectorABC):
         h, w = image.shape[:2]
         result.image_dimensions = (w, h)
 
-        # Find contours
-        contours, hierarchy = self._find_contours(image)
-        result.contours_analyzed = len(contours)
+        # Batch D: optionally rescale pixel thresholds to this image.  The
+        # swap keeps every existing `self._config` read untouched and is
+        # restored even when detection raises.
+        original_config = self._config
+        if getattr(original_config, "relative_thresholds", False):
+            from pert_analyzer.cv.relative_thresholds import (
+                image_scale,
+                scale_shape_config,
+            )
 
-        if not contours:
-            logger.debug("No contours found")
+            scale = image_scale(
+                w,
+                h,
+                original_config.threshold_reference_dim,
+                getattr(original_config, "allow_threshold_upscale", False),
+            )
+            self._config = scale_shape_config(original_config, scale)
+        try:
+            # Find contours
+            contours, hierarchy = self._find_contours(image)
+            result.contours_analyzed = len(contours)
+
+            if not contours:
+                logger.debug("No contours found")
+                return result
+
+            # Classify each contour
+            shapes: List[DetectedShape] = []
+            for i, contour in enumerate(contours):
+                shape = self._classify_contour(contour, hierarchy, i, (w, h))
+                if shape is not None:
+                    shapes.append(shape)
+
+            # Filter shapes
+            shapes = self._filter_shapes(shapes, (w, h))
+            result.shapes_filtered = len(contours) - len(shapes)
+
+            # Suppress duplicates
+            if self._config.enable_duplicate_suppression:
+                before = len(shapes)
+                shapes = self._suppress_duplicates(shapes)
+                result.duplicates_suppressed = before - len(shapes)
+
+            result.detected_shapes = shapes
+
+            # Generate candidate nodes
+            result.candidate_nodes = self._generate_candidate_nodes(shapes)
+
             return result
-
-        # Classify each contour
-        shapes: List[DetectedShape] = []
-        for i, contour in enumerate(contours):
-            shape = self._classify_contour(contour, hierarchy, i, (w, h))
-            if shape is not None:
-                shapes.append(shape)
-
-        # Filter shapes
-        shapes = self._filter_shapes(shapes, (w, h))
-        result.shapes_filtered = len(contours) - len(shapes)
-
-        # Suppress duplicates
-        if self._config.enable_duplicate_suppression:
-            before = len(shapes)
-            shapes = self._suppress_duplicates(shapes)
-            result.duplicates_suppressed = before - len(shapes)
-
-        result.detected_shapes = shapes
-
-        # Generate candidate nodes
-        result.candidate_nodes = self._generate_candidate_nodes(shapes)
-
-        return result
+        finally:
+            self._config = original_config
 
     def _find_contours(
         self, image: np.ndarray

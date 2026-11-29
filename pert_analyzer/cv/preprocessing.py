@@ -225,7 +225,14 @@ class ImagePreprocessor:
             if abs(deskew_angle) > 0.1:
                 if abs(deskew_angle) <= self._config.deskew_max_angle:
                     result.rotation_angle = deskew_angle
-                    result.was_deskewed = True
+                    result.skew_detected = True
+                    # Honest reporting (Batch D): the working image is not
+                    # rotated yet, so claiming it was deskewed would be a
+                    # lie.  The angle is surfaced for callers instead.
+                    result.warnings.append(
+                        f"Detected skew ({deskew_angle:.2f}deg); rotation not "
+                        f"applied (coordinate remap unsupported)."
+                    )
                 else:
                     result.warnings.append(
                         f"Detected rotation ({deskew_angle:.1f}deg) exceeds "
@@ -578,43 +585,89 @@ class ImagePreprocessor:
         """
         Estimate the skew angle of the image.
 
-        Uses the Hough line transform to detect dominant line angles.
+        Uses a length-weighted consensus over axis-aligned Hough lines.
+        Diagram arrows are diagonal on purpose, so a plain median over
+        "near-horizontal" lines measures the arrows, not the page: this
+        reported ~13 deg on a perfectly straight scan.  Here every line is
+        folded into [-45, 45) and only lines within a few degrees of an axis
+        vote; the estimate is accepted only when one angle holds a clear
+        majority of the line weight.
 
         Args:
             binary_image: Binary image for skew estimation.
 
         Returns:
-            Estimated skew angle in degrees.
+            Estimated skew angle in degrees (0.0 when there is no clear
+            axis-aligned consensus).
         """
         try:
-            # Use Hough lines to detect dominant angle
+            h, w = binary_image.shape[:2]
+            # HoughLinesP looks for non-zero pixels, i.e. white lines.  The
+            # preprocessing binary keeps ink black on white, so without this
+            # inversion the transform measures the background and returns
+            # nonsense (e.g. a clean grid read as -45 deg).
+            edges = binary_image
+            if float(edges.mean()) > 127.0:
+                edges = cv2.bitwise_not(edges)
+            min_length = max(30, int(min(h, w) * 0.05))
             lines = cv2.HoughLinesP(
-                binary_image,
+                edges,
                 rho=1,
                 theta=np.pi / 180,
                 threshold=100,
-                minLineLength=50,
+                minLineLength=min_length,
                 maxLineGap=10,
             )
 
-            if lines is None or len(lines) < 2:
+            if lines is None or len(lines) < 4:
                 return 0.0
 
-            angles = []
+            votes: List[Tuple[float, float]] = []
             for line in lines:
                 x1, y1, x2, y2 = line[0]
-                if x2 - x1 == 0:
+                dx, dy = float(x2 - x1), float(y2 - y1)
+                length = float(np.hypot(dx, dy))
+                if length <= 0:
                     continue
-                angle = np.degrees(np.arctan2(y2 - y1, x2 - x1))
-                # Only consider near-horizontal lines (within 30 degrees)
-                if abs(angle) < 30:
-                    angles.append(angle)
+                angle = float(np.degrees(np.arctan2(dy, dx)))
+                # Fold every line onto the nearest axis: 0 = horizontal or
+                # vertical structure, +/-45 = true diagonal.
+                while angle >= 45.0:
+                    angle -= 90.0
+                while angle < -45.0:
+                    angle += 90.0
+                if abs(angle) <= 10.0:
+                    votes.append((angle, length))
 
-            if not angles:
+            if not votes:
                 return 0.0
 
-            # Use median to be robust against outliers
-            return float(np.median(angles))
+            total_weight = sum(weight for _, weight in votes)
+            if total_weight <= 0:
+                return 0.0
+
+            # Weighted median resists a few long diagonal-ish strokes.
+            ordered = sorted(votes, key=lambda item: item[0])
+            running = 0.0
+            candidate = ordered[-1][0]
+            for angle, weight in ordered:
+                running += weight
+                if running >= total_weight / 2.0:
+                    candidate = angle
+                    break
+
+            tolerance = self._config.deskew_consensus_tolerance_deg
+            agree = sum(
+                weight
+                for angle, weight in votes
+                if abs(angle - candidate) <= tolerance
+            )
+            if agree / total_weight < self._config.deskew_min_consensus:
+                return 0.0
+
+            if abs(candidate) < self._config.deskew_min_angle:
+                return 0.0
+            return float(candidate)
 
         except Exception as e:
             logger.debug("Skew estimation failed: %s", e)

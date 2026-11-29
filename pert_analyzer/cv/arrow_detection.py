@@ -214,38 +214,58 @@ class ArrowDetector(ArrowDetectorABC):
                 "No suitable image representation available",
             )
 
-        # Detect raw line segments
-        raw_segments = self._detect_line_segments(detection_image)
-
-        # Filter segments
-        filtered, rejected = self._filter_segments(
-            raw_segments, detection_image.shape, shape_result
-        )
-
-        # Detect arrowheads and infer direction
-        arrows_with_heads = self._detect_arrowheads(
-            filtered, detection_image
-        )
-
-        # Merge collinear segments
-        merged, merge_count = self._merge_segments(arrows_with_heads)
-
-        # Assemble final arrows
-        assembled_arrows = self._assemble_arrows(merged)
-
-        # Associate with candidate nodes
-        if shape_result and shape_result.candidate_nodes:
-            self._associate_with_candidates(assembled_arrows, shape_result.candidate_nodes)
-
-        # Consolidate: dedup + AOA event-boundary validation
-        final_arrows, rejected_arrows, stats = self._finalize_arrow_set(
-            assembled_arrows, shape_result
-        )
-        if stats["aoa_context"] and shape_result is not None:
-            recovered = self._recover_fragmented_aoa_routes(
-                final_arrows, shape_result, preprocessing_result.grayscale, filtered
+        # Batch D: optionally rescale pixel tolerances to this image.  The
+        # swap is restored even if detection raises.
+        original_config = self._config
+        if getattr(original_config, "relative_thresholds", False):
+            from pert_analyzer.cv.relative_thresholds import (
+                image_scale,
+                scale_arrow_config,
             )
-            final_arrows.extend(recovered)
+
+            det_h, det_w = detection_image.shape[:2]
+            scale = image_scale(
+                det_w,
+                det_h,
+                original_config.threshold_reference_dim,
+                getattr(original_config, "allow_threshold_upscale", False),
+            )
+            self._config = scale_arrow_config(original_config, scale)
+        try:
+            # Detect raw line segments
+            raw_segments = self._detect_line_segments(detection_image)
+
+            # Filter segments
+            filtered, rejected = self._filter_segments(
+                raw_segments, detection_image.shape, shape_result
+            )
+
+            # Detect arrowheads and infer direction
+            arrows_with_heads = self._detect_arrowheads(
+                filtered, detection_image
+            )
+
+            # Merge collinear segments
+            merged, merge_count = self._merge_segments(arrows_with_heads)
+
+            # Assemble final arrows
+            assembled_arrows = self._assemble_arrows(merged)
+
+            # Associate with candidate nodes
+            if shape_result and shape_result.candidate_nodes:
+                self._associate_with_candidates(assembled_arrows, shape_result.candidate_nodes)
+
+            # Consolidate: dedup + AOA event-boundary validation
+            final_arrows, rejected_arrows, stats = self._finalize_arrow_set(
+                assembled_arrows, shape_result
+            )
+            if stats["aoa_context"] and shape_result is not None:
+                recovered = self._recover_fragmented_aoa_routes(
+                    final_arrows, shape_result, preprocessing_result.grayscale, filtered
+                )
+                final_arrows.extend(recovered)
+        finally:
+            self._config = original_config
 
         # Build result
         result = ArrowDetectionResult(
