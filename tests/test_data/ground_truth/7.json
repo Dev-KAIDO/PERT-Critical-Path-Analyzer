@@ -10,9 +10,9 @@
     {"id":"D","duration":2,"position":[339,285],"bbox":[298,253,82,64]},
     {"id":"E","duration":2,"position":[476,101],"bbox":[426,69,100,65]},
     {"id":"F","duration":2,"position":[627,155],"bbox":[578,128,98,55]},
-    {"id":"G","duration":1,"position":[476,269],"bbox":[426,236,100,66]},
-    {"id":"H","duration":1,"position":[476,345],"bbox":[427,320,99,50]},
-    {"id":"I","duration":2,"position":[476,423],"bbox":[426,399,100,49]},
+    {"id":"G","duration":1,"position":[477,345],"bbox":[427,320,99,50]},
+    {"id":"H","duration":1,"position":[476,424],"bbox":[426,399,100,49]},
+    {"id":"I","duration":2,"position":[476,504],"bbox":[426,479,100,50]},
     {"id":"J","duration":20,"position":[627,269],"bbox":[581,236,91,66]},
     {"id":"K","duration":15,"position":[780,53],"bbox":[729,27,102,52]},
     {"id":"L","duration":20,"position":[780,127],"bbox":[729,107,102,42]},
@@ -26,7 +26,7 @@
     {"id":"T","duration":15,"position":[908,469],"bbox":[862,454,93,33]},
     {"id":"U","duration":15,"position":[908,519],"bbox":[862,504,93,32]},
     {"id":"V","duration":15,"position":[908,574],"bbox":[862,553,93,43]},
-    {"id":"W","duration":2,"position":[1038,244],"bbox":[995,202,80,84]}
+    {"id":"W","duration":2,"position":[1042,286],"bbox":[1007,254,70,63]}
   ],
   "dependencies": [
     {"source":"A","target":"B"},{"source":"B","target":"C"},{"source":"C","target":"D"},
@@ -40,5 +40,5 @@
   ],
   "expected_activities": 23,
   "expected_dependencies": 36,
-  "notes": "Manually verified Arabic AON diagram. All visible labels A-W and durations were readable. The two visually parallel routes into the right-side review set are represented as O/P predecessors to Q-V; W is the final closure activity. Geometry is pixel-space and approximate for the rightmost W box."
+  "notes": "Manually verified Arabic AON diagram. All visible labels A-W and durations were readable. The two visually parallel routes into the right-side review set are represented as O/P predecessors to Q-V; W is the final closure activity. Geometry is pixel-space: every box was re-checked against the detected rectangle (G/H/I were previously recorded one row too high, and the W box was shifted) so positions equal box centres."
 }
