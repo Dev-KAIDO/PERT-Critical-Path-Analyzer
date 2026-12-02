@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 24" width="920" height="24" role="img" aria-hidden="true">
+  <defs>
+    <linearGradient id="bpAxis" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#3b82f6" stop-opacity="0" />
+      <stop offset="25%" stop-color="#3b82f6" stop-opacity="0.6" />
+      <stop offset="50%" stop-color="#f59e0b" stop-opacity="0.95" />
+      <stop offset="75%" stop-color="#10b981" stop-opacity="0.6" />
+      <stop offset="100%" stop-color="#10b981" stop-opacity="0" />
+    </linearGradient>
+    <radialGradient id="bpCursor" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#fbbf24" stop-opacity="1" />
+      <stop offset="50%" stop-color="#3b82f6" stop-opacity="0.65" />
+      <stop offset="100%" stop-color="#3b82f6" stop-opacity="0" />
+    </radialGradient>
+  </defs>
+
+  <!-- Main blueprint axis -->
+  <line x1="20" y1="12" x2="900" y2="12" stroke="url(#bpAxis)" stroke-width="1.5" stroke-linecap="round" />
+
+  <!-- Calibrated ruler tick marks -->
+  <g stroke="#334155" stroke-width="1.2">
+    <line x1="120" y1="8" x2="120" y2="16" />
+    <line x1="230" y1="7" x2="230" y2="17" />
+    <line x1="340" y1="8" x2="340" y2="16" />
+    <line x1="580" y1="8" x2="580" y2="16" />
+    <line x1="690" y1="7" x2="690" y2="17" />
+    <line x1="800" y1="8" x2="800" y2="16" />
+  </g>
+
+  <!-- Center critical-node diamond -->
+  <rect x="455" y="7" width="10" height="10" rx="2" transform="rotate(45 460 12)" fill="#0b101b" stroke="#f59e0b" stroke-width="1.5" />
+  <circle cx="460" cy="12" r="1.8" fill="#10b981" />
+
+  <!-- Traveling critical-path pulse -->
+  <circle cx="60" cy="12" r="7" fill="url(#bpCursor)">
+    <animate attributeName="cx" values="60;860;60" dur="6.8s" repeatCount="indefinite" />
+  </circle>
+  <circle cx="60" cy="12" r="2.2" fill="#fffbeb">
+    <animate attributeName="cx" values="60;860;60" dur="6.8s" repeatCount="indefinite" />
+  </circle>
+</svg>

@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 108" width="920" height="108" role="img" aria-label="مسار العمل الخماسي المعتمد: مسح بصري، إعادة بناء الشبكة، بوابة المراجعة، التحقق، محرك CPM/PERT">
+  <defs>
+    <pattern id="bpGridAr" width="24" height="24" patternUnits="userSpaceOnUse">
+      <path d="M24 0H0V24" fill="none" stroke="#1e293b" stroke-width="0.7" stroke-opacity="0.55" />
+    </pattern>
+    <linearGradient id="bpFrameAr" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0b101b" />
+      <stop offset="100%" stop-color="#111827" />
+    </linearGradient>
+    <linearGradient id="busLineAr" x1="100%" y1="0%" x2="0%" y2="0%">
+      <stop offset="0%" stop-color="#3b82f6" />
+      <stop offset="50%" stop-color="#f59e0b" />
+      <stop offset="100%" stop-color="#10b981" />
+    </linearGradient>
+    <radialGradient id="sigGlowAr" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#fef3c7" stop-opacity="1" />
+      <stop offset="50%" stop-color="#f59e0b" stop-opacity="0.8" />
+      <stop offset="100%" stop-color="#f59e0b" stop-opacity="0" />
+    </radialGradient>
+  </defs>
+
+  <rect x="1" y="1" width="918" height="106" rx="14" fill="url(#bpFrameAr)" stroke="#243047" stroke-width="1.5" />
+  <rect x="2" y="2" width="916" height="104" rx="13" fill="url(#bpGridAr)" />
+
+  <!-- Connecting telemetry bus -->
+  <line x1="95" y1="54" x2="825" y2="54" stroke="#1f2a3d" stroke-width="3.5" stroke-linecap="round" />
+  <line x1="95" y1="54" x2="825" y2="54" stroke="url(#busLineAr)" stroke-width="1.6" stroke-dasharray="5 5" opacity="0.75" />
+
+  <!-- Traveling RTL telemetry packet (right to left) -->
+  <circle cx="825" cy="54" r="9" fill="url(#sigGlowAr)">
+    <animate attributeName="cx" values="825;95;825" dur="7.5s" repeatCount="indefinite" />
+  </circle>
+  <circle cx="825" cy="54" r="2.8" fill="#ffffff">
+    <animate attributeName="cx" values="825;95;825" dur="7.5s" repeatCount="indefinite" />
+  </circle>
+
+  <!-- Stage 1 (Rightmost in RTL): Vision + OCR -->
+  <g transform="translate(742, 24)">
+    <rect x="0" y="0" width="154" height="60" rx="10" fill="#0f172a" stroke="#3b82f6" stroke-width="1.4" />
+    <circle cx="136" cy="20" r="4" fill="#3b82f6">
+      <animate attributeName="opacity" values="0.45;1;0.45" dur="2.2s" repeatCount="indefinite" />
+    </circle>
+    <text x="124" y="24" text-anchor="end" fill="#93c5fd" font-family="'Cairo', 'Segoe UI', Tahoma, sans-serif" font-size="11" font-weight="700">01 · الرؤية و OCR</text>
+    <text x="138" y="45" text-anchor="end" fill="#e2e8f0" font-family="'Cairo', 'Segoe UI', Tahoma, sans-serif" font-size="12" font-weight="600">قراءة العقد والأسهم</text>
+  </g>
+
+  <!-- Stage 2: Graph Rebuild -->
+  <g transform="translate(564, 24)">
+    <rect x="0" y="0" width="154" height="60" rx="10" fill="#0f172a" stroke="#38bdf8" stroke-width="1.4" />
+    <circle cx="136" cy="20" r="4" fill="#38bdf8" />
+    <text x="124" y="24" text-anchor="end" fill="#7dd3fc" font-family="'Cairo', 'Segoe UI', Tahoma, sans-serif" font-size="11" font-weight="700">02 · إعادة البناء</text>
+    <text x="138" y="45" text-anchor="end" fill="#e2e8f0" font-family="'Cairo', 'Segoe UI', Tahoma, sans-serif" font-size="12" font-weight="600">نموذج AON / AOA</text>
+  </g>
+
+  <!-- Stage 3 (Center): Human Review Gate -->
+  <g transform="translate(380, 20)">
+    <rect x="0" y="0" width="160" height="68" rx="12" fill="#1b150c" stroke="#f59e0b" stroke-width="1.8" />
+    <circle cx="141" cy="22" r="4.5" fill="#f59e0b">
+      <animate attributeName="r" values="3.5;5.5;3.5" dur="1.8s" repeatCount="indefinite" />
+    </circle>
+    <text x="128" y="26" text-anchor="end" fill="#fbbf24" font-family="'Cairo', 'Segoe UI', Tahoma, sans-serif" font-size="11.5" font-weight="800">03 · بوابة المراجعة</text>
+    <text x="142" y="49" text-anchor="end" fill="#fef3c7" font-family="'Cairo', 'Segoe UI', Tahoma, sans-serif" font-size="12" font-weight="600">تأكيد عدم اليقين أولاً</text>
+  </g>
+
+  <!-- Stage 4: Validate -->
+  <g transform="translate(202, 24)">
+    <rect x="0" y="0" width="154" height="60" rx="10" fill="#0f172a" stroke="#10b981" stroke-width="1.4" />
+    <circle cx="136" cy="20" r="4" fill="#10b981" />
+    <text x="124" y="24" text-anchor="end" fill="#6ee7b7" font-family="'Cairo', 'Segoe UI', Tahoma, sans-serif" font-size="11" font-weight="700">04 · التحقق البنيوي</text>
+    <text x="138" y="45" text-anchor="end" fill="#e2e8f0" font-family="'Cairo', 'Segoe UI', Tahoma, sans-serif" font-size="12" font-weight="600">فحص الحلقات والطوبولوجيا</text>
+  </g>
+
+  <!-- Stage 5 (Leftmost in RTL): Authoritative -->
+  <g transform="translate(24, 24)">
+    <rect x="0" y="0" width="154" height="60" rx="10" fill="#0d1f1a" stroke="#22c55e" stroke-width="1.6" />
+    <circle cx="136" cy="20" r="4" fill="#22c55e">
+      <animate attributeName="opacity" values="0.5;1;0.5" dur="2s" repeatCount="indefinite" />
+    </circle>
+    <text x="124" y="24" text-anchor="end" fill="#86efac" font-family="'Cairo', 'Segoe UI', Tahoma, sans-serif" font-size="11" font-weight="700">05 · نتائج معتمدة</text>
+    <text x="138" y="45" text-anchor="end" fill="#ecfdf5" font-family="'Cairo', 'Segoe UI', Tahoma, sans-serif" font-size="12" font-weight="600">CPM و PERT والتصدير</text>
+  </g>
+</svg>

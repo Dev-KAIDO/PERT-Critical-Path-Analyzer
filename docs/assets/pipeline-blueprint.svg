@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 108" width="920" height="108" role="img" aria-label="PERT Analyzer 5-Stage Validated Pipeline: CV + OCR, Graph Rebuild, Human Review Gate, DAG Validation, CPM / PERT Engine">
+  <defs>
+    <pattern id="bpGrid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <path d="M24 0H0V24" fill="none" stroke="#1e293b" stroke-width="0.7" stroke-opacity="0.55" />
+    </pattern>
+    <linearGradient id="bpFrame" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0b101b" />
+      <stop offset="100%" stop-color="#111827" />
+    </linearGradient>
+    <linearGradient id="busLine" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#3b82f6" />
+      <stop offset="50%" stop-color="#f59e0b" />
+      <stop offset="100%" stop-color="#10b981" />
+    </linearGradient>
+    <radialGradient id="sigGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#fef3c7" stop-opacity="1" />
+      <stop offset="50%" stop-color="#f59e0b" stop-opacity="0.8" />
+      <stop offset="100%" stop-color="#f59e0b" stop-opacity="0" />
+    </radialGradient>
+  </defs>
+
+  <rect x="1" y="1" width="918" height="106" rx="14" fill="url(#bpFrame)" stroke="#243047" stroke-width="1.5" />
+  <rect x="2" y="2" width="916" height="104" rx="13" fill="url(#bpGrid)" />
+
+  <!-- Connecting telemetry bus -->
+  <line x1="95" y1="54" x2="825" y2="54" stroke="#1f2a3d" stroke-width="3.5" stroke-linecap="round" />
+  <line x1="95" y1="54" x2="825" y2="54" stroke="url(#busLine)" stroke-width="1.6" stroke-dasharray="5 5" opacity="0.75" />
+
+  <!-- Traveling telemetry packet -->
+  <circle cx="95" cy="54" r="9" fill="url(#sigGlow)">
+    <animate attributeName="cx" values="95;825;95" dur="7.5s" repeatCount="indefinite" />
+  </circle>
+  <circle cx="95" cy="54" r="2.8" fill="#ffffff">
+    <animate attributeName="cx" values="95;825;95" dur="7.5s" repeatCount="indefinite" />
+  </circle>
+
+  <!-- Stage 1: CV + OCR -->
+  <g transform="translate(24, 24)">
+    <rect x="0" y="0" width="154" height="60" rx="10" fill="#0f172a" stroke="#3b82f6" stroke-width="1.4" />
+    <circle cx="18" cy="20" r="4" fill="#3b82f6">
+      <animate attributeName="opacity" values="0.45;1;0.45" dur="2.2s" repeatCount="indefinite" />
+    </circle>
+    <text x="30" y="24" fill="#93c5fd" font-family="'Segoe UI', Inter, sans-serif" font-size="11" font-weight="700" letter-spacing="0.6">01 · VISION + OCR</text>
+    <text x="16" y="45" fill="#e2e8f0" font-family="'Segoe UI', Inter, sans-serif" font-size="12.5" font-weight="600">Shapes, Arrows &amp; Text</text>
+  </g>
+
+  <!-- Stage 2: Graph Rebuild -->
+  <g transform="translate(202, 24)">
+    <rect x="0" y="0" width="154" height="60" rx="10" fill="#0f172a" stroke="#38bdf8" stroke-width="1.4" />
+    <circle cx="18" cy="20" r="4" fill="#38bdf8" />
+    <text x="30" y="24" fill="#7dd3fc" font-family="'Segoe UI', Inter, sans-serif" font-size="11" font-weight="700" letter-spacing="0.6">02 · UNDERSTAND</text>
+    <text x="16" y="45" fill="#e2e8f0" font-family="'Segoe UI', Inter, sans-serif" font-size="12.5" font-weight="600">AON / AOA Graph Model</text>
+  </g>
+
+  <!-- Stage 3: Human Review Gate -->
+  <g transform="translate(380, 20)">
+    <rect x="0" y="0" width="160" height="68" rx="12" fill="#1b150c" stroke="#f59e0b" stroke-width="1.8" />
+    <circle cx="19" cy="22" r="4.5" fill="#f59e0b">
+      <animate attributeName="r" values="3.5;5.5;3.5" dur="1.8s" repeatCount="indefinite" />
+    </circle>
+    <text x="32" y="26" fill="#fbbf24" font-family="'Segoe UI', Inter, sans-serif" font-size="11.5" font-weight="800" letter-spacing="0.6">03 · REVIEW GATE</text>
+    <text x="16" y="49" fill="#fef3c7" font-family="'Segoe UI', Inter, sans-serif" font-size="12.5" font-weight="600">Verify Ambiguity First</text>
+  </g>
+
+  <!-- Stage 4: DAG Validate -->
+  <g transform="translate(564, 24)">
+    <rect x="0" y="0" width="154" height="60" rx="10" fill="#0f172a" stroke="#10b981" stroke-width="1.4" />
+    <circle cx="18" cy="20" r="4" fill="#10b981" />
+    <text x="30" y="24" fill="#6ee7b7" font-family="'Segoe UI', Inter, sans-serif" font-size="11" font-weight="700" letter-spacing="0.6">04 · VALIDATE</text>
+    <text x="16" y="45" fill="#e2e8f0" font-family="'Segoe UI', Inter, sans-serif" font-size="12.5" font-weight="600">Cycles &amp; Topology Gate</text>
+  </g>
+
+  <!-- Stage 5: CPM / PERT -->
+  <g transform="translate(742, 24)">
+    <rect x="0" y="0" width="154" height="60" rx="10" fill="#0d1f1a" stroke="#22c55e" stroke-width="1.6" />
+    <circle cx="18" cy="20" r="4" fill="#22c55e">
+      <animate attributeName="opacity" values="0.5;1;0.5" dur="2s" repeatCount="indefinite" />
+    </circle>
+    <text x="30" y="24" fill="#86efac" font-family="'Segoe UI', Inter, sans-serif" font-size="11" font-weight="700" letter-spacing="0.6">05 · AUTHORITATIVE</text>
+    <text x="16" y="45" fill="#ecfdf5" font-family="'Segoe UI', Inter, sans-serif" font-size="12.5" font-weight="600">CPM, PERT &amp; Export</text>
+  </g>
+</svg>
