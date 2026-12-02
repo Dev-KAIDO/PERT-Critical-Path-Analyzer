@@ -199,7 +199,9 @@ class Test9MultipleCandidatePairs:
         resolver = NodePairingResolver(max_endpoint_distance=120.0)
         c1 = _rect(50, 100, 80, 50)
         c2 = _rect(300, 100, 80, 50)
-        c3 = _rect(300, 200, 80, 50)
+        # Both c2 and c3 physically touch the arrow end, so the endpoint is
+        # genuinely ambiguous and both pairs must be generated.
+        c3 = _rect(300, 140, 80, 50)
         arrow = _arrow(130, 125, 300, 125)
         result = resolver.resolve_pairing(arrow, [c1, c2, c3])
         # Should generate at least 2 pairs (c1-c2, c1-c3)
@@ -350,3 +352,37 @@ class Test17DuplicatePairDetection:
             key = frozenset([pair.node_a_id, pair.node_b_id])
             assert key not in seen
             seen.add(key)
+
+
+class Test18EndpointSnap:
+    """A unique touching box owns the endpoint; phantom rivals are dropped."""
+
+    def test_unique_touching_box_wins(self):
+        resolver = NodePairingResolver(max_endpoint_distance=120.0)
+        near = _rect(0, 0, 100, 50)       # right edge at x=100
+        far = _rect(0, 60, 100, 50)       # 60 px below the endpoint
+        found = resolver._find_nearby_nodes(Point(110, 25), [near, far])
+        assert [f[0] for f in found] == [near.node_id]
+
+    def test_two_touching_boxes_are_both_kept(self):
+        resolver = NodePairingResolver(max_endpoint_distance=120.0)
+        left = _rect(0, 0, 100, 50)       # right edge at x=100
+        below = _rect(0, 40, 100, 50)     # top edge at y=40, 5 px away
+        found = resolver._find_nearby_nodes(Point(100, 45), [left, below])
+        assert {f[0] for f in found} == {left.node_id, below.node_id}
+
+    def test_far_endpoint_keeps_ranked_candidates(self):
+        resolver = NodePairingResolver(max_endpoint_distance=120.0)
+        a = _rect(0, 0, 100, 50)
+        b = _rect(0, 120, 100, 50)
+        found = resolver._find_nearby_nodes(Point(50, 85), [a, b])
+        # Neither is within 20 px, so no snap: both stay, closest first.
+        assert [f[0] for f in found] == [a.node_id, b.node_id]
+
+    def test_snap_radius_is_configurable(self):
+        resolver = NodePairingResolver(max_endpoint_distance=120.0, snap_radius=5.0)
+        near = _rect(0, 0, 100, 50)
+        far = _rect(0, 60, 100, 50)
+        # 10 px away: outside a 5 px snap radius, so the rival is kept.
+        found = resolver._find_nearby_nodes(Point(110, 25), [near, far])
+        assert len(found) == 2

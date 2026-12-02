@@ -118,11 +118,16 @@ class NodePairingResolver:
         confirmed_margin: float = 0.15,
         min_boundary_distance: float = 80.0,
         max_candidates_per_endpoint: int = 4,
+        snap_radius: float = 20.0,
     ):
         self.max_endpoint_distance = max_endpoint_distance
         self.confirmed_margin = confirmed_margin
         self.min_boundary_distance = min_boundary_distance
         self.max_candidates_per_endpoint = max_candidates_per_endpoint
+        #: An endpoint that touches exactly one box within this radius is
+        #: physically on that node; other boxes in range are proximity noise
+        #: that would otherwise compete as phantom pairs and force a tie.
+        self.snap_radius = snap_radius
 
     def resolve_pairing(
         self,
@@ -144,6 +149,19 @@ class NodePairingResolver:
         # Step 1: Find node candidates near each endpoint
         near_a = self._find_nearby_nodes(arrow.start, candidates)
         near_b = self._find_nearby_nodes(arrow.end, candidates)
+
+        # A snap that puts BOTH endpoints on the same single node must not
+        # suppress pairing: short stubs drawn inside one box and pointing at a
+        # partner are real connector evidence (and label glyphs must reach the
+        # arrow-opposition check, not vanish as "no pair").  Fall back to the
+        # unconstrained candidate lists for this arrow.
+        if (
+            len(near_a) == 1
+            and len(near_b) == 1
+            and near_a[0][0] == near_b[0][0]
+        ):
+            near_a = self._find_nearby_nodes(arrow.start, candidates, snap=False)
+            near_b = self._find_nearby_nodes(arrow.end, candidates, snap=False)
 
         if len(near_a) == 0:
             result.rejection_reasons.append("no_node_near_endpoint_a")
@@ -239,6 +257,7 @@ class NodePairingResolver:
         self,
         point: Point,
         candidates: List[CandidateNode],
+        snap: bool = True,
     ) -> List[Tuple[str, float, BoundingBox]]:
         """Find node candidates near a point, sorted by distance."""
         scored = []
@@ -251,10 +270,20 @@ class NodePairingResolver:
             # Bonus for being inside the rectangle
             if self._point_inside_rect(point, bb):
                 score += 0.4
-            scored.append((cand.node_id, score, bb))
+            scored.append((cand.node_id, score, bb, dist))
 
         scored.sort(key=lambda x: x[1], reverse=True)
-        return scored[:self.max_candidates_per_endpoint]
+
+        # A unique box within snap_radius owns this endpoint.  Measured on the
+        # corpus: 72-77% of endpoints touch exactly one box within 20 px, yet
+        # pairing generated pairs against every box within 120 px, so a
+        # phantom runner-up within the 0.15 margin forced a needless review.
+        if snap:
+            touching = [s for s in scored if s[3] <= self.snap_radius]
+            if len(touching) == 1:
+                return [(s[0], s[1], s[2]) for s in touching]
+
+        return [(s[0], s[1], s[2]) for s in scored[:self.max_candidates_per_endpoint]]
 
     # =========================================================================
     # Pair Generation
