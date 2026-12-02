@@ -127,7 +127,7 @@ class ImagePreprocessor:
             ImageLoadError: If the image cannot be loaded.
             ImageValidationError: If the image fails validation.
         """
-        start_time = time.time()
+        start_time = time.perf_counter()
 
         # Load image
         image = self._load_image(image_path)
@@ -135,7 +135,7 @@ class ImagePreprocessor:
             raise ImageLoadError(image_path, "cv2.imread returned None")
 
         result = self.process_image(image)
-        result.processing_time = time.time() - start_time
+        result.processing_time = time.perf_counter() - start_time
         return result
 
     def process_image(self, image: np.ndarray) -> PreprocessingResult:
@@ -151,7 +151,7 @@ class ImagePreprocessor:
         Raises:
             ImageValidationError: If the image fails validation.
         """
-        start_time = time.time()
+        start_time = time.perf_counter()
 
         # Validate input
         self._validate_image(image)
@@ -241,7 +241,7 @@ class ImagePreprocessor:
                     )
 
         result.processing_config = self._config
-        result.processing_time = time.time() - start_time
+        result.processing_time = time.perf_counter() - start_time
 
         logger.info(
             "Preprocessing complete: %dx%d -> %dx%d, representations: %s",

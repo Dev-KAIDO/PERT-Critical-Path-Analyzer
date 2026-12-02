@@ -204,7 +204,7 @@ class ArrowDetector(ArrowDetectorABC):
         Returns:
             ArrowDetectionResult with all detected arrows and evidence.
         """
-        start_time = time.time()
+        start_time = time.perf_counter()
 
         # Select best image for line detection
         detection_image = self._select_detection_image(preprocessing_result)
@@ -293,7 +293,7 @@ class ArrowDetector(ArrowDetectorABC):
             result.coordinate_mapping = preprocessing_result.coordinate_mapping
             self._map_coordinates_to_original(result)
 
-        result.processing_time = time.time() - start_time
+        result.processing_time = time.perf_counter() - start_time
 
         logger.info(
             "Arrow detection: %d raw → %d filtered → %d assembled → "
@@ -1872,24 +1872,23 @@ class ArrowDetector(ArrowDetectorABC):
         candidates: List[CandidateNode],
         tolerance: int,
     ) -> Tuple[Optional[str], float]:
-        """Find the candidate node closest to an endpoint."""
+        """Find the candidate node whose box is closest to an endpoint."""
         best_id = None
         best_score = 0.0
 
         for cand in candidates:
-            # Distance from endpoint to candidate center
-            dist = endpoint.distance_to(cand.position)
+            # Distance to the node box, not to its centre.  A box is
+            # 100-160 px wide in the corpus, so its border sits ~50-80 px
+            # from the centre: measuring to the centre rejected arrows that
+            # visibly touch the node (measured: 32/94 endpoints on 1.png).
+            dist = cand.bounding_box.distance_to_point(endpoint)
 
             if dist > tolerance:
                 continue
 
             # Score: closer is better, high confidence is better
-            dist_score = max(0, 1.0 - dist / tolerance)
+            dist_score = max(0.0, 1.0 - dist / tolerance)
             cand_score = cand.confidence
-
-            # Bonus if endpoint is inside the bounding box
-            if cand.bounding_box.contains_point(endpoint, margin=5):
-                dist_score = 1.0
 
             score = 0.6 * dist_score + 0.4 * cand_score
 

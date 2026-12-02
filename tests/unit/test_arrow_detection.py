@@ -755,6 +755,35 @@ class TestNodeAssociation:
             assert arrow.evidence.get("node_at_endpoint_1") is None
             assert arrow.evidence.get("node_at_endpoint_2") is None
 
+    def test_endpoint_on_a_box_edge_associates(self):
+        # Regression: association used the distance to the node centre, so a
+        # tip touching a 140 px wide box (70 px from the centre) was rejected
+        # by the 40 px tolerance even though it was physically on the node.
+        candidate = CandidateNode(
+            shape_type=ShapeType.RECTANGLE,
+            bounding_box=BoundingBox(0, 0, 140, 60),
+            position=Point(70, 30),
+            confidence=0.9,
+        )
+        node_id, confidence = self.detector._find_best_candidate_for_endpoint(
+            Point(140, 30), [candidate], 40
+        )
+        assert node_id == candidate.node_id
+        assert confidence > 0.0
+
+    def test_endpoint_away_from_every_box_stays_unassociated(self):
+        candidate = CandidateNode(
+            shape_type=ShapeType.RECTANGLE,
+            bounding_box=BoundingBox(0, 0, 140, 60),
+            position=Point(70, 30),
+            confidence=0.9,
+        )
+        node_id, confidence = self.detector._find_best_candidate_for_endpoint(
+            Point(260, 30), [candidate], 40
+        )
+        assert node_id is None
+        assert confidence == 0.0
+
 
 # =============================================================================
 # Test Confidence Scoring

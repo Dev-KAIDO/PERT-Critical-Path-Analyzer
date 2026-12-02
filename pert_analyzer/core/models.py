@@ -109,6 +109,18 @@ class BoundingBox:
             and self.y - margin <= point.y <= self.y + self.height + margin
         )
 
+    def distance_to_point(self, point: Point) -> float:
+        """Shortest distance from a point to the box; 0.0 when inside.
+
+        Node association must measure this, not the distance to
+        :attr:`center`: an arrow tip touching the border of a 100 px wide
+        box sits ~50 px from its centre, so a centre-based tolerance
+        rejects connections that are physically on the node.
+        """
+        dx = max(self.x - point.x, 0.0, point.x - (self.x + self.width))
+        dy = max(self.y - point.y, 0.0, point.y - (self.y + self.height))
+        return (dx * dx + dy * dy) ** 0.5
+
     def overlaps(self, other: BoundingBox, threshold: float = 0.0) -> bool:
         """Check if two bounding boxes overlap."""
         x_overlap = max(

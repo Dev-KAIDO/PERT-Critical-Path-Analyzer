@@ -90,6 +90,23 @@ class TestBoundingBox:
         bb2 = BoundingBox(200, 200, 100, 100)
         assert not bb1.overlaps(bb2)
 
+    def test_distance_to_point_inside_is_zero(self):
+        bb = BoundingBox(0, 0, 100, 50)
+        assert bb.distance_to_point(Point(50, 25)) == 0.0
+        assert bb.distance_to_point(Point(0, 0)) == 0.0
+
+    def test_distance_to_point_uses_the_edge(self):
+        # An arrow tip touching the right edge of a wide box is 50 px from
+        # the centre but zero from the box.
+        bb = BoundingBox(0, 0, 100, 50)
+        assert bb.distance_to_point(Point(100, 25)) == 0.0
+        assert bb.distance_to_point(Point(110, 25)) == pytest.approx(10.0)
+        assert bb.center.distance_to(Point(100, 25)) == pytest.approx(50.0)
+
+    def test_distance_to_point_at_a_corner(self):
+        bb = BoundingBox(10, 10, 10, 10)
+        assert bb.distance_to_point(Point(23, 24)) == pytest.approx(5.0)
+
 
 class TestArrow:
     """Tests for the Arrow dataclass."""

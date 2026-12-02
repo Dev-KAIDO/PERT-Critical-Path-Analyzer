@@ -194,7 +194,7 @@ class RegionOCRProcessor:
         node: CandidateNode,
     ) -> NodeOCRResult:
         """Process a single node through region OCR."""
-        start_time = time.time()
+        start_time = time.perf_counter()
         result = NodeOCRResult(
             node_id=node.node_id,
             candidate_node=node,
@@ -282,7 +282,7 @@ class RegionOCRProcessor:
             result.warnings.append(f"Node OCR error: {e}")
             logger.debug("Node %s OCR error: %s", node.node_id, e)
 
-        result.processing_time = time.time() - start_time
+        result.processing_time = time.perf_counter() - start_time
         return result
 
     def _crop_region(

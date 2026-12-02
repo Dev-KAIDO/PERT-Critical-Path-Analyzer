@@ -160,7 +160,7 @@ class ShapeDetector(ShapeDetectorABC):
         Returns:
             ShapeDetectionResult with all detected shapes and candidates.
         """
-        start_time = time.time()
+        start_time = time.perf_counter()
 
         # Select best representation for contour detection
         detection_image = self._select_detection_image(preprocessing_result)
@@ -181,7 +181,7 @@ class ShapeDetector(ShapeDetectorABC):
             result.coordinate_mapping = preprocessing_result.coordinate_mapping
             self._map_coordinates_to_original(result)
 
-        result.processing_time = time.time() - start_time
+        result.processing_time = time.perf_counter() - start_time
 
         logger.info(
             "Shape detection complete: %d shapes, %d candidates, "
