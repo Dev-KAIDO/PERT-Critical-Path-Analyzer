@@ -12,6 +12,7 @@ reconstruction is never mutated.
 from __future__ import annotations
 
 import copy
+from types import SimpleNamespace
 
 import pytest
 
@@ -19,6 +20,11 @@ from pert_analyzer.cv.reconstruction_models import (
     ReconstructedActivity,
     ReconstructedDependency,
     ReconstructedDiagram,
+)
+from pert_analyzer.cv.topology_validation import TopologyValidationReport
+from pert_analyzer.cv.validated_dependency import (
+    DependencyValidationReport,
+    ValidatedDependency,
 )
 from pert_analyzer.pipeline.human_review import (
     ActivityReview,
@@ -584,6 +590,170 @@ class TestDuplicateDecisions:
         # CV auto edge + human accept = same single edge, no error.
         assert "duplicate_edge" not in codes
         assert candidate.graph.dependency_count == 1
+
+
+# =============================================================================
+# 15b. Duplicate arrow proposals merge into one edge decision
+# =============================================================================
+
+
+def _review_candidate(source_node, target_node, arrow_id, confidence):
+    return ValidatedDependency(
+        source_id=source_node,
+        target_id=target_node,
+        arrow_id=arrow_id,
+        confidence_score=confidence,
+    )
+
+
+def _result_with_candidates(recon, candidates, isolated=()):
+    report = DependencyValidationReport()
+    report.review_candidates = list(candidates)
+    recon.metadata["dependency_validation"] = report
+    topology = TopologyValidationReport()
+    topology.isolated_nodes = list(isolated)
+    recon.metadata["topology_report"] = topology
+    return SimpleNamespace(
+        _reconstruction=recon,
+        review_issues=[],
+        image_metadata=SimpleNamespace(image_id="img_test"),
+    )
+
+
+class TestDuplicateDependencyReviewMerge:
+    def test_two_arrows_for_one_edge_become_one_item(self) -> None:
+        recon = make_recon(
+            activities=[
+                {"id": "A", "node": "n_a", "duration": 1},
+                {"id": "B", "node": "n_b", "duration": 2},
+            ],
+        )
+        result = _result_with_candidates(
+            recon,
+            [
+                _review_candidate("n_a", "n_b", "ar1", 0.40),
+                _review_candidate("n_a", "n_b", "ar2", 0.62),
+            ],
+        )
+        session = build_review_session(result, source_image_id="x")
+
+        assert len(session.dependencies) == 1
+        item = session.dependencies[0]
+        assert (item.current_source_id, item.current_target_id) == ("A", "B")
+        # The highest-confidence proposal is the one the reviewer sees.
+        assert item.arrow_id == "ar2"
+        assert item.confidence == 0.62
+        merges = [
+            e for e in item.evidence if e.source == "duplicate_edge_merge"
+        ]
+        assert len(merges) == 1
+        assert set(merges[0].reference_ids) == {"ar1", "ar2"}
+        # Both original arrow evidences survive the merge.
+        assert len(item.evidence) == 3
+        assert session.metadata["dependency_review_merge"] == {
+            "proposed": 2,
+            "kept": 1,
+            "merged": 1,
+        }
+
+    def test_three_arrows_record_every_supporting_id(self) -> None:
+        recon = make_recon(
+            activities=[
+                {"id": "A", "node": "n_a", "duration": 1},
+                {"id": "B", "node": "n_b", "duration": 2},
+            ],
+        )
+        result = _result_with_candidates(
+            recon,
+            [
+                _review_candidate("n_a", "n_b", "ar1", 0.40),
+                _review_candidate("n_a", "n_b", "ar2", 0.50),
+                _review_candidate("n_a", "n_b", "ar3", 0.70),
+            ],
+        )
+        session = build_review_session(result, source_image_id="x")
+
+        assert len(session.dependencies) == 1
+        item = session.dependencies[0]
+        assert item.arrow_id == "ar3"
+        merges = [
+            e for e in item.evidence if e.source == "duplicate_edge_merge"
+        ]
+        assert len(merges) == 1
+        assert set(merges[0].reference_ids) == {"ar1", "ar2", "ar3"}
+        assert "3 arrows" in merges[0].description
+
+    def test_merged_edge_accepts_once_without_duplicate_error(self) -> None:
+        recon = make_recon(
+            activities=[
+                {"id": "A", "node": "n_a", "duration": 1},
+                {"id": "B", "node": "n_b", "duration": 2},
+                {"id": "C", "node": "n_c", "duration": 3},
+            ],
+            dependencies=[{"source": "B", "target": "C"}],
+        )
+        result = _result_with_candidates(
+            recon,
+            [
+                _review_candidate("n_a", "n_b", "ar1", 0.40),
+                _review_candidate("n_a", "n_b", "ar2", 0.60),
+            ],
+        )
+        session = build_review_session(result, source_image_id="x")
+        item = session.dependencies[0]
+
+        assert session.decide_dependency(item.arrow_id, "ACCEPT") is True
+        candidate = apply_review_decisions(recon, session)
+
+        codes = [e.code for e in candidate.validation.errors]
+        assert "duplicate_edge" not in codes
+        assert graph_edges(candidate) == {("A", "B"), ("B", "C")}
+        assert candidate.graph.dependency_count == 2
+
+    def test_distinct_edges_are_not_merged(self) -> None:
+        recon = make_recon(
+            activities=[
+                {"id": "A", "node": "n_a", "duration": 1},
+                {"id": "B", "node": "n_b", "duration": 2},
+                {"id": "C", "node": "n_c", "duration": 3},
+            ],
+        )
+        result = _result_with_candidates(
+            recon,
+            [
+                _review_candidate("n_a", "n_b", "ar1", 0.40),
+                _review_candidate("n_a", "n_c", "ar2", 0.45),
+            ],
+        )
+        session = build_review_session(result, source_image_id="x")
+
+        edges = {
+            (item.current_source_id, item.current_target_id)
+            for item in session.dependencies
+        }
+        assert edges == {("A", "B"), ("A", "C")}
+        assert len(session.dependencies) == 2
+
+    def test_one_sided_items_are_never_merged(self) -> None:
+        recon = make_recon(
+            activities=[
+                {"id": "A", "node": "n_a", "duration": 1},
+                {"id": "B", "node": "n_b", "duration": 2},
+                {"id": "C", "node": "n_c", "duration": 3},
+            ],
+        )
+        result = _result_with_candidates(
+            recon, [], isolated=("B", "C")
+        )
+        session = build_review_session(result, source_image_id="x")
+
+        one_sided = [
+            item
+            for item in session.dependencies
+            if item.current_target_id is None
+        ]
+        assert len(one_sided) == 2
+        assert {item.current_source_id for item in one_sided} == {"B", "C"}
 
 
 # =============================================================================

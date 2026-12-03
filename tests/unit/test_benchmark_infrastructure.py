@@ -343,11 +343,47 @@ def test_extract_stage_metrics_full_mapping():
     assert metrics["ocr_numeric_candidates"] == 2
 
     assert metrics["review_items"] == 9  # 3 + 4 + 2
+    assert metrics["review_activity_items"] == 3
+    assert metrics["review_dependency_items"] == 4
+    assert metrics["review_duration_items"] == 2
+    # The fake session stores plain objects: no edge can be read from them,
+    # so every dependency item counts as one-sided and no edge is unique.
+    assert metrics["review_unique_dependency_edges"] == 0
+    assert metrics["review_duplicate_dependency_edges"] == 0
+    assert metrics["review_merged_dependency_items"] == UNAVAILABLE
+    assert metrics["review_one_sided_dependency_items"] == 4
     assert metrics["graph_status"] == "INVALID"
     assert metrics["graph_is_valid"] is False
     assert metrics["cpm_gate"] == "BLOCKED_REVIEW"
     assert metrics["cpm_project_duration"] == UNAVAILABLE
     assert metrics["pert_status"] == UNAVAILABLE
+
+
+def test_review_item_metrics_separate_unique_duplicate_and_one_sided():
+    def dep(src, tgt):
+        return SimpleNamespace(current_source_id=src, current_target_id=tgt)
+
+    session = SimpleNamespace(
+        activities=[object(), object()],
+        dependencies=[dep("A", "B"), dep("A", "B"), dep("C", "D"), dep("E", None)],
+        durations=[object()],
+        metadata={"dependency_review_merge": {"merged": 1}},
+    )
+    metrics = extract_stage_metrics(
+        SimpleNamespace(
+            pipeline_result=PipelineResult(),
+            review_session=session,
+            apply=lambda: None,
+        )
+    )
+    assert metrics["review_activity_items"] == 2
+    assert metrics["review_dependency_items"] == 4
+    assert metrics["review_duration_items"] == 1
+    assert metrics["review_unique_dependency_edges"] == 2  # A->B, C->D
+    assert metrics["review_duplicate_dependency_edges"] == 1
+    assert metrics["review_merged_dependency_items"] == 1
+    assert metrics["review_one_sided_dependency_items"] == 1
+    assert metrics["review_items"] == 7
 
 
 def test_extract_stage_metrics_presentation_roundtrips():
@@ -373,6 +409,13 @@ def test_extract_stage_metrics_missing_stages_unavailable():
         "reconstructed_activities",
         "ocr_regions",
         "review_items",
+        "review_activity_items",
+        "review_dependency_items",
+        "review_duration_items",
+        "review_unique_dependency_edges",
+        "review_duplicate_dependency_edges",
+        "review_merged_dependency_items",
+        "review_one_sided_dependency_items",
         "graph_status",
     ):
         assert metrics[key] == UNAVAILABLE
@@ -648,9 +691,19 @@ def test_build_markdown_renders_structure(tmp_path: Path):
     assert "## Summary" in md
     assert "## Per-image results" in md
     assert "Bottleneck summary" in md
+    assert "## Review burden" in md
+    assert "| **Total** | 9 | 3 | 4 | 2 | 0 | _unavail_ | 4 |" in md
     assert "sample.png" in md
     assert FailureClass.SHAPE_DETECTION in md
     assert "AUTOMATIC_REVIEW_REQUIRED" in md
+
+
+def test_build_markdown_omits_review_burden_when_unavailable(tmp_path: Path):
+    summary = _sample_summary(tmp_path)
+    for entry in summary["images"]:
+        entry["stage_metrics"]["review_items"] = UNAVAILABLE
+    md = build_markdown(summary)
+    assert "## Review burden" not in md
 
 
 def test_write_reports_creates_md_and_json(tmp_path: Path):

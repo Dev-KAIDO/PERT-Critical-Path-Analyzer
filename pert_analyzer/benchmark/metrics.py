@@ -63,6 +63,13 @@ STAGE_METRIC_KEYS: Tuple[str, ...] = (
     "self_loops",
     "duplicate_edges",
     "review_items",
+    "review_activity_items",
+    "review_dependency_items",
+    "review_duration_items",
+    "review_unique_dependency_edges",
+    "review_duplicate_dependency_edges",
+    "review_merged_dependency_items",
+    "review_one_sided_dependency_items",
     "graph_status",
     "graph_is_valid",
     "cpm_gate",
@@ -330,12 +337,52 @@ def _candidate_metrics(candidate: Any) -> Dict[str, Any]:
 
 def _review_item_metrics(session: Any) -> Dict[str, Any]:
     if session is None:
-        return {"review_items": UNAVAILABLE}
+        return {
+            "review_items": UNAVAILABLE,
+            "review_activity_items": UNAVAILABLE,
+            "review_dependency_items": UNAVAILABLE,
+            "review_duration_items": UNAVAILABLE,
+            "review_unique_dependency_edges": UNAVAILABLE,
+            "review_duplicate_dependency_edges": UNAVAILABLE,
+            "review_merged_dependency_items": UNAVAILABLE,
+            "review_one_sided_dependency_items": UNAVAILABLE,
+        }
     n_act = _len_of(getattr(session, "activities", None), 0)
     n_dep = _len_of(getattr(session, "dependencies", None), 0)
     n_dur = _len_of(getattr(session, "durations", None), 0)
     total = sum(x for x in (n_act, n_dep, n_dur) if x is not None)
-    return {"review_items": total}
+
+    # A dependency item is one arrow proposal; several arrows may propose the
+    # same edge, and one-sided items are missing-edge placeholders.  Counting
+    # them separately is what makes the review burden measurable.
+    edges = set()
+    one_sided = 0
+    for item in list(getattr(session, "dependencies", None) or []):
+        source = getattr(item, "current_source_id", None)
+        target = getattr(item, "current_target_id", None)
+        if source and target:
+            edges.add((source, target))
+        else:
+            one_sided += 1
+    two_sided = (n_dep or 0) - one_sided
+    unique_edges = len(edges)
+
+    merge_metadata = getattr(session, "metadata", None) or {}
+    merge_stats = merge_metadata.get("dependency_review_merge") or {}
+    merged_items = merge_stats.get("merged")
+    if not isinstance(merged_items, int) or isinstance(merged_items, bool):
+        merged_items = UNAVAILABLE
+
+    return {
+        "review_items": total,
+        "review_activity_items": n_act,
+        "review_dependency_items": n_dep,
+        "review_duration_items": n_dur,
+        "review_unique_dependency_edges": unique_edges,
+        "review_duplicate_dependency_edges": two_sided - unique_edges,
+        "review_merged_dependency_items": merged_items,
+        "review_one_sided_dependency_items": one_sided,
+    }
 
 
 def extract_stage_metrics(workflow: Any) -> Dict[str, Any]:

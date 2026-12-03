@@ -382,6 +382,72 @@ def _write_per_image_sections(out: List[str], images: List[Dict[str, Any]]) -> N
             out.append("")
 
 
+def _write_review_burden_section(
+    out: List[str], images: List[Dict[str, Any]]
+) -> None:
+    """Show how many review decisions the pipeline asks a human to make.
+
+    A dependency review item is one arrow proposal, so the unique-edge and
+    merged-duplicate columns tell apart real decisions from repeated work on
+    the same edge.  The section is omitted when no image reports the metric.
+    """
+    rows = []
+    totals = {
+        "items": 0,
+        "activities": 0,
+        "dependencies": 0,
+        "durations": 0,
+        "unique": 0,
+        "merged": 0,
+        "one_sided": 0,
+    }
+    totals_available = {name: True for name in totals}
+    keys = {
+        "items": "review_items",
+        "activities": "review_activity_items",
+        "dependencies": "review_dependency_items",
+        "durations": "review_duration_items",
+        "unique": "review_unique_dependency_edges",
+        "merged": "review_merged_dependency_items",
+        "one_sided": "review_one_sided_dependency_items",
+    }
+    for entry in images:
+        values = {name: _metric(entry, key) for name, key in keys.items()}
+        if not isinstance(values["items"], int):
+            continue
+        rows.append(
+            [f"`{(entry.get('relative_path') or '?')}`"]
+            + [_cell(values[name]) for name in keys]
+        )
+        for name in totals:
+            value = values[name]
+            if isinstance(value, int) and not isinstance(value, bool):
+                totals[name] += value
+            else:
+                totals_available[name] = False
+    if not rows:
+        return
+
+    out.append("## Review burden (decisions requested from a human)")
+    out.append("")
+    out.append(
+        "| Image | Items | Activities | Dependencies | Durations | Unique edges | "
+        "Merged duplicates | One-sided |"
+    )
+    out.append("| --- | --- | --- | --- | --- | --- | --- | --- |")
+    for row in rows:
+        out.append("| " + " | ".join(row) + " |")
+    out.append(
+        "| **Total** | "
+        + " | ".join(
+            str(totals[name]) if totals_available[name] else _cell(UNAVAILABLE)
+            for name in keys
+        )
+        + " |"
+    )
+    out.append("")
+
+
 def build_markdown(summary: Dict[str, Any]) -> str:
     images = summary.get("images", [])
     s = summary.get("summary", {})
@@ -431,6 +497,7 @@ def build_markdown(summary: Dict[str, Any]) -> str:
     out.append("")
     _write_summary_table(out, images)
     out.append("")
+    _write_review_burden_section(out, images)
     _write_cpm_compare_section(out, images)
     _write_accuracy_section(out, images)
     out.append("### Detail")

@@ -1476,6 +1476,69 @@ def _calibrate_dependency_review(confidence: float) -> Dict[str, Any]:
     }
 
 
+def _merge_duplicate_dependency_reviews(
+    items: List[DependencyReview],
+) -> List[DependencyReview]:
+    """Collapse arrow-level items that propose the same activity edge.
+
+    Several detected arrows can propose one edge.  ``apply_review_decisions``
+    turns two accepted proposals into the same edge twice and raises a
+    blocking ``duplicate_edge`` error, so keeping both in the queue is work
+    that can only hurt.  The highest-confidence proposal is kept, the others'
+    evidence is merged into it, and the merge is recorded as evidence so the
+    reviewer still sees every supporting arrow.  One-sided (missing-edge)
+    items are never merged: they have no target to key on.
+    """
+    merged: List[DependencyReview] = []
+    index_by_edge: Dict[tuple, int] = {}
+    for item in items:
+        source = item.current_source_id
+        target = item.current_target_id
+        if not (source and target):
+            merged.append(item)
+            continue
+        key = (source, target)
+        position = index_by_edge.get(key)
+        if position is None:
+            index_by_edge[key] = len(merged)
+            merged.append(item)
+            continue
+
+        keeper = merged[position]
+        winner, loser = (
+            (item, keeper) if item.confidence > keeper.confidence else (keeper, item)
+        )
+        combined_evidence = list(winner.evidence) + list(loser.evidence)
+        previous_ids = [
+            reference_id
+            for evidence in combined_evidence
+            if evidence.source == "duplicate_edge_merge"
+            for reference_id in evidence.reference_ids
+        ]
+        winner.evidence = [
+            evidence
+            for evidence in combined_evidence
+            if evidence.source != "duplicate_edge_merge"
+        ]
+        arrow_ids: List[str] = []
+        for arrow_id in [winner.arrow_id, loser.arrow_id, *previous_ids]:
+            if arrow_id and arrow_id not in arrow_ids:
+                arrow_ids.append(arrow_id)
+        winner.evidence.append(
+            ReviewEvidence(
+                source="duplicate_edge_merge",
+                reference_ids=arrow_ids,
+                description=(
+                    f"{len(arrow_ids)} arrows proposed the same edge "
+                    f"{source}->{target}; one decision covers all of them"
+                ),
+                confidence=winner.confidence,
+            )
+        )
+        merged[position] = winner
+    return merged
+
+
 def build_review_session(
     pipeline_result: Any,
     source_image_id: Optional[str] = None,
@@ -1707,6 +1770,18 @@ def build_review_session(
                 status=ReviewStatus.PENDING,
                 provenance=provenance,
             ))
+
+    # One review decision per activity edge: duplicate arrow proposals are
+    # merged so accepting the queue cannot create a duplicate_edge error.
+    proposed_dependency_items = len(session.dependencies)
+    session.dependencies = _merge_duplicate_dependency_reviews(
+        session.dependencies
+    )
+    session.metadata["dependency_review_merge"] = {
+        "proposed": proposed_dependency_items,
+        "kept": len(session.dependencies),
+        "merged": proposed_dependency_items - len(session.dependencies),
+    }
 
     # =========================================================================
     # Batch C: the visible silence (G2/G9).
