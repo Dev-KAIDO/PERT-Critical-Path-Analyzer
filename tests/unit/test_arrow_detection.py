@@ -582,6 +582,145 @@ class TestArrowheadDetection:
         for s in target_lines:
             assert not s.metadata.get("has_arrowhead", False)
 
+    @staticmethod
+    def _filled_head_image(background: int) -> np.ndarray:
+        """Dark canvas with a filled triangular head pointing left.
+
+        The head apex is at (250, 100); the base spans x=278.
+        """
+        image = np.full((200, 400), background, dtype=np.uint8)
+        ink = 255 if background == 0 else 0
+        pts = np.array([[250, 100], [278, 86], [278, 114]], np.int32)
+        cv2.fillPoly(image, [pts], ink)
+        return image
+
+    def test_solid_arrowhead_is_invisible_on_edge_map(self):
+        """An edge map only carries the outline, so contour area is zero."""
+        filled = self._filled_head_image(background=0)
+        edges = cv2.Canny(filled, 50, 150)
+        segment = DetectedLineSegment(
+            start=Point(250, 100), end=Point(300, 100),
+            angle_deg=0.0, length=50.0,
+        )
+        out = self.detector._detect_arrowheads([segment], edges)
+        assert out[0].metadata["has_arrowhead"] is False
+
+    def test_filled_representation_finds_head_at_true_end(self):
+        """The filled image records the solid head as a direction hint."""
+        filled = self._filled_head_image(background=0)
+        edges = cv2.Canny(filled, 50, 150)
+        segment = DetectedLineSegment(
+            start=Point(250, 100), end=Point(380, 100),
+            angle_deg=0.0, length=130.0,
+        )
+        out = self.detector._detect_arrowheads(
+            [segment], edges, evidence_image=filled
+        )
+        # Acceptance stays anchored to the edge representation...
+        assert out[0].metadata["has_arrowhead"] is False
+        # ...while the solid head is exposed as a direction-only hint.
+        hint = out[0].metadata["direction_arrowhead_point"]
+        assert hint is not None
+        assert (hint.x, hint.y) == (250.0, 100.0)
+        assert out[0].metadata["direction_arrowhead_confidence"] > 0.1
+
+    def test_filled_representation_handles_light_background(self):
+        """Photographed paper is dark-on-light; polarity must be normalised."""
+        filled = self._filled_head_image(background=255)
+        edges = cv2.Canny(filled, 50, 150)
+        segment = DetectedLineSegment(
+            start=Point(250, 100), end=Point(380, 100),
+            angle_deg=0.0, length=130.0,
+        )
+        gray, binary = self.detector._arrowhead_contour_mask(filled)
+        assert gray.mean() < 127.0  # normalised to dark background
+        out = self.detector._detect_arrowheads(
+            [segment], edges, evidence_image=filled
+        )
+        assert out[0].metadata["has_arrowhead"] is False
+        hint = out[0].metadata["direction_arrowhead_point"]
+        assert hint is not None
+        assert (hint.x, hint.y) == (250.0, 100.0)
+
+    def test_evidence_image_does_not_change_acceptance(self):
+        """The second representation may only add a direction hint.
+
+        Acceptance, type, confidence and the endpoint label must stay exactly
+        what the line-geometry representation produced, otherwise promotion
+        and review decisions would silently depend on the extra image.
+        """
+        image = create_arrow_with_triangle_head()
+        edges = cv2.Canny(image, 50, 150)
+
+        def run(with_evidence: bool):
+            segment = DetectedLineSegment(
+                start=Point(60, 100), end=Point(300, 100),
+                angle_deg=0.0, length=240.0,
+            )
+            kwargs = {"evidence_image": image} if with_evidence else {}
+            out = self.detector._detect_arrowheads(
+                [segment], edges, **kwargs
+            )
+            return out[0].metadata
+
+        base = run(with_evidence=False)
+        hinted = run(with_evidence=True)
+
+        assert hinted["has_arrowhead"] == base["has_arrowhead"]
+        assert hinted["arrowhead_confidence"] == base["arrowhead_confidence"]
+        assert hinted["direction"] == base["direction"]
+        # The extra image is only allowed to carry the direction hint.
+        assert base["direction_arrowhead_point"] is None
+        assert base["direction_arrowhead_confidence"] == 0.0
+        assert hinted["direction_arrowhead_confidence"] >= 0.0
+
+    def test_buried_exit_distance_flags_glyph_corners(self):
+        """A head deep inside a box is a glyph corner, not an arrow tip."""
+        arrow = DetectedArrow(start=Point(300, 100), end=Point(400, 100))
+        boxes = [
+            CandidateNode(
+                shape_type=ShapeType.RECTANGLE,
+                bounding_box=BoundingBox(310, 80, 60, 40),
+            )
+        ]
+        buried = self.detector._buried_exit_distance(
+            Point(330, 100), arrow, boxes
+        )
+        on_border = self.detector._buried_exit_distance(
+            Point(366, 100), arrow, boxes
+        )
+        outside = self.detector._buried_exit_distance(
+            Point(200, 100), arrow, boxes
+        )
+        assert buried is not None and buried > 15.0
+        assert on_border is not None and on_border <= 15.0
+        assert outside is None
+
+    def test_buried_head_is_flagged_without_changing_confidence(self):
+        """Flagging a buried head must not touch acceptance or confidence."""
+        arrows = [
+            DetectedArrow(
+                start=Point(300, 100),
+                end=Point(400, 100),
+                arrowhead_point=Point(330, 100),
+                arrowhead_confidence=0.55,
+                confidence=0.7,
+            )
+        ]
+        boxes = [
+            CandidateNode(
+                shape_type=ShapeType.RECTANGLE,
+                bounding_box=BoundingBox(310, 80, 60, 40),
+            )
+        ]
+        self.detector._drop_hints_inside_node_boxes(arrows, boxes)
+
+        arrow = arrows[0]
+        assert arrow.evidence["arrowhead_buried_in_node"] is True
+        assert arrow.arrowhead_confidence == 0.55
+        assert arrow.confidence == 0.7
+        assert arrow.arrowhead_point == Point(330, 100)
+
 
 # =============================================================================
 # Test Direction Inference

@@ -23,14 +23,14 @@
     { "id": "L", "position": [1092, 162], "duration": 6 },
     { "id": "M", "position": [1092, 301], "duration": 6 },
     { "id": "N", "position": [1228, 222], "duration": 8 },
-    { "id": "O", "position": [173, 502], "duration": 3 },
-    { "id": "P", "position": [320, 502], "duration": 4 },
-    { "id": "Q", "position": [467, 502], "duration": 3 },
-    { "id": "R", "position": [614, 502], "duration": 2 },
-    { "id": "S", "position": [761, 502], "duration": 1 },
-    { "id": "T", "position": [908, 502], "duration": 2 },
-    { "id": "U", "position": [1055, 502], "duration": 1 },
-    { "id": "V", "position": [1201, 501], "duration": 1 }
+    { "id": "O", "position": [1201, 501], "duration": 3 },
+    { "id": "P", "position": [1055, 502], "duration": 4 },
+    { "id": "Q", "position": [908, 502], "duration": 3 },
+    { "id": "R", "position": [761, 502], "duration": 2 },
+    { "id": "S", "position": [614, 502], "duration": 1 },
+    { "id": "T", "position": [467, 502], "duration": 2 },
+    { "id": "U", "position": [320, 502], "duration": 1 },
+    { "id": "V", "position": [173, 502], "duration": 1 }
   ],
   "unique_gold_dependencies": 28,
   "gold_dependencies": [

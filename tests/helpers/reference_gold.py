@@ -8,6 +8,7 @@ CPM math, or the Review Center.  All corrections here are test data.
 
 from __future__ import annotations
 
+import copy
 import json
 from functools import lru_cache
 from pathlib import Path
@@ -70,12 +71,14 @@ def correct_from_gold(session: ReviewSession, gold: dict) -> dict:
 
     recon = session.reconstruction
     node_to_gold: dict = {}
+    activity_to_gold: dict = {}
     for act in recon.activities:
         node = act.source_node_id or act.geometric_node_id or act.activity_id
         if act.position is None:
             continue
         gid = _nearest_gold(act.position, gold_positions)
         node_to_gold[node] = gid
+        activity_to_gold[act.activity_id] = gid
         gdur = gold_durations[gid]
 
         arev = session.get_activity_review(node)
@@ -126,6 +129,24 @@ def correct_from_gold(session: ReviewSession, gold: dict) -> dict:
             reason="gold dependency (evaluation only)",
             status=ReviewStatus.ACCEPTED,
         ))
+
+    # Gold is authoritative in these evaluation-only paths: an auto-accepted
+    # CV edge that is not a gold dependency was accepted under the raw CV
+    # identities, so after the geometric ID correction it can point the wrong
+    # way and fabricate a cycle (typically the reverse of a gold edge).  A
+    # dependency review cannot retract an auto edge, so prune them here.
+    kept = [
+        dep for dep in recon.dependencies
+        if (
+            activity_to_gold.get(dep.source_id),
+            activity_to_gold.get(dep.target_id),
+        ) in gold_edges
+    ]
+    if len(kept) != len(recon.dependencies):
+        pruned = copy.copy(recon)
+        pruned.dependencies = kept
+        session.reconstruction = pruned
+
     return node_to_gold
 
 

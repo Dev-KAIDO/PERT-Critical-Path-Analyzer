@@ -19,6 +19,7 @@ never fed back into CV heuristics.
 
 from __future__ import annotations
 
+import copy
 import json
 from pathlib import Path
 
@@ -78,18 +79,27 @@ def _correct_from_gold(session: ReviewSession, gold: dict) -> dict:
     is recorded as an ACCEPTED review decision.  Existing PENDING review
     items (from the CV review-candidate report) are resolved in place;
     items that CV accepted (or never created) are appended.
+
+    Gold is authoritative in this evaluation harness, so an auto-accepted
+    CV edge that does not map onto a gold dependency is removed from the
+    reconstruction the decisions are applied to.  Those edges were accepted
+    under the pre-correction identities; after a geometric ID correction
+    they can point the wrong way and fabricate a cycle (for example the
+    reverse of a gold edge), which no dependency review can retract.
     """
     gold_positions = {a["id"]: tuple(a["position"]) for a in gold["activities"]}
     gold_durations = {a["id"]: a["duration"] for a in gold["activities"]}
 
     recon = session.reconstruction
     node_to_gold: dict = {}
+    activity_to_gold: dict = {}
     for act in recon.activities:
         node = act.source_node_id or act.geometric_node_id or act.activity_id
         if act.position is None:
             continue
         gid = _nearest_gold(act.position, gold_positions)
         node_to_gold[node] = gid
+        activity_to_gold[act.activity_id] = gid
         gdur = float(gold_durations[gid])
 
         arev = session.get_activity_review(node)
@@ -137,6 +147,7 @@ def _correct_from_gold(session: ReviewSession, gold: dict) -> dict:
     assert assigned == set(gold_positions), "Nearest-gold mapping collided"
 
     gold_node = {gid: node for node, gid in node_to_gold.items()}
+    gold_edges = {(s, t) for s, t in gold["gold_dependencies"]}
     for s, t in gold["gold_dependencies"]:
         session.dependencies.append(DependencyReview(
             arrow_id=f"gold:{s}->{t}",
@@ -149,6 +160,22 @@ def _correct_from_gold(session: ReviewSession, gold: dict) -> dict:
             reason="gold dependency (evaluation only)",
             status=ReviewStatus.ACCEPTED,
         ))
+
+    # Gold is authoritative: drop auto-accepted CV edges that are not gold
+    # dependencies.  They were accepted under pre-correction identities and
+    # can contradict the reviewed graph once the IDs are corrected.
+    kept = [
+        dep for dep in recon.dependencies
+        if (
+            activity_to_gold.get(dep.source_id),
+            activity_to_gold.get(dep.target_id),
+        ) in gold_edges
+    ]
+    if len(kept) != len(recon.dependencies):
+        pruned = copy.copy(recon)
+        pruned.dependencies = kept
+        session.reconstruction = pruned
+
     return node_to_gold
 
 

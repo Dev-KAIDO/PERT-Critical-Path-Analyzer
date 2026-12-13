@@ -344,3 +344,65 @@ class Test18ProvenancePreservation:
         # Evidence dict populated
         assert len(result.evidence) > 0
         assert result.arrow_id == "test_arrow"
+
+
+class Test19FilledHeadHint:
+    """Direction-only head evidence from the filled representation."""
+
+    def test_hint_overrides_left_to_right_flow_bias(self):
+        """A measured head on the left box wins over spatial flow.
+
+        This is the 1.png bottom-row case: the arrow points right-to-left,
+        but every geometric prior (flow, boundary continuity) suggests
+        left-to-right, so only the measured head can settle it.
+        """
+        resolver = ArrowDirectionResolver(confirmed_margin=0.10)
+        left = _rect(100, 100, 100, 60)
+        right = _rect(300, 100, 100, 60)
+        arrow = _arrow(200, 130, 308, 130)
+        arrow.evidence["direction_arrowhead_point"] = Point(200, 130)
+        arrow.evidence["direction_arrowhead_confidence"] = 0.7
+
+        result = resolver.resolve_direction(arrow, [left, right])
+
+        assert result.source_id == right.node_id
+        assert result.target_id == left.node_id
+
+    def test_hint_does_not_change_arrow_acceptance_fields(self):
+        """The segment may use the hint, but the arrow keeps its own score."""
+        resolver = ArrowDirectionResolver(confirmed_margin=0.10)
+        arrow = _arrow(200, 130, 308, 130, ah_conf=0.0)
+        arrow.evidence["direction_arrowhead_point"] = Point(200, 130)
+        arrow.evidence["direction_arrowhead_confidence"] = 0.66
+
+        segment = resolver._arrow_to_segment(arrow)
+
+        assert segment.arrowhead_candidates == [Point(200, 130)]
+        assert segment.arrowhead_confidence == 0.66
+        assert arrow.arrowhead_confidence == 0.0
+        assert arrow.arrowhead_point is None
+
+    def test_buried_head_is_not_a_direction_cue(self):
+        """A head deep inside a label box is a glyph corner, not a tip."""
+        resolver = ArrowDirectionResolver(confirmed_margin=0.10)
+        arrow = _arrow(200, 130, 308, 130, ah=Point(150, 130), ah_conf=0.55)
+        arrow.evidence["arrowhead_buried_in_node"] = True
+
+        segment = resolver._arrow_to_segment(arrow)
+
+        assert segment.arrowhead_candidates == []
+        assert segment.arrowhead_confidence == 0.0
+        # Acceptance data on the arrow itself is untouched.
+        assert arrow.arrowhead_point == Point(150, 130)
+        assert arrow.arrowhead_confidence == 0.55
+
+    def test_border_head_still_counts(self):
+        """A head on the facing border is a real tip and must survive."""
+        resolver = ArrowDirectionResolver(confirmed_margin=0.10)
+        arrow = _arrow(200, 130, 308, 130, ah=Point(200, 130), ah_conf=0.55)
+        arrow.evidence["arrowhead_buried_in_node"] = False
+
+        segment = resolver._arrow_to_segment(arrow)
+
+        assert segment.arrowhead_candidates == [Point(200, 130)]
+        assert segment.arrowhead_confidence == 0.55

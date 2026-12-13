@@ -246,10 +246,24 @@ class ArrowDirectionResolver:
         )
         result.orientation_b_to_a = score_ba
 
+        # A solid head measured on the filled representation is decisive when
+        # it sits on exactly one of the two boxes: the arrow points into that
+        # box.  Geometric priors (left-to-right flow, boundary continuity) must
+        # not override a measured head, which the model documents as the only
+        # reliable source of semantic direction.
+        hinted = self._hinted_orientation(
+            segment, cand_a.bounding_box, cand_b.bounding_box,
+            score_ab, score_ba,
+        )
+
         # Determine winner
         result.margin = abs(score_ab.score - score_ba.score)
 
-        if score_ab.score > score_ba.score:
+        if hinted is score_ab:
+            winner, loser = score_ab, score_ba
+        elif hinted is score_ba:
+            winner, loser = score_ba, score_ab
+        elif score_ab.score > score_ba.score:
             winner, loser = score_ab, score_ba
         else:
             winner, loser = score_ba, score_ab
@@ -308,8 +322,34 @@ class ArrowDirectionResolver:
         by __post_init__. We preserve that ordering here.
         """
         arrowhead_candidates = []
-        if arrow.arrowhead_point:
+        # A direction-only hint recorded from the filled representation is
+        # preferred when the edge-based scan found no head.  It does not affect
+        # acceptance or promotion; it only tells the resolver which endpoint
+        # looks like a solid head.
+        hint_point = None
+        hint_conf = 0.0
+        buried = False
+        if arrow.evidence:
+            hint_point = arrow.evidence.get("direction_arrowhead_point")
+            hint_conf = float(
+                arrow.evidence.get("direction_arrowhead_confidence", 0.0) or 0.0
+            )
+            buried = bool(arrow.evidence.get("arrowhead_buried_in_node"))
+        if hint_point is not None:
+            arrowhead_candidates.append(hint_point)
+            effective_ah_conf = hint_conf
+        elif arrow.arrowhead_point and not buried:
             arrowhead_candidates.append(arrow.arrowhead_point)
+            effective_ah_conf = arrow.arrowhead_confidence
+        else:
+            # Either no head at all, or a head sitting deep inside a label box.
+            # A buried head is a glyph corner; its position carries no
+            # directional meaning, so it must not shape the orientation score.
+            effective_ah_conf = 0.0
+
+        metadata = dict(arrow.metadata) if arrow.metadata else {}
+        if hint_point is not None:
+            metadata["arrowhead_is_direction_hint"] = True
 
         # Compute geometric axis from normalized endpoints
         dx = arrow.end.x - arrow.start.x
@@ -326,15 +366,42 @@ class ArrowDirectionResolver:
             endpoint_2=arrow.end,
             geometric_axis=geometric_axis,
             arrowhead_candidates=arrowhead_candidates,
-            arrowhead_confidence=arrow.arrowhead_confidence,
+            arrowhead_confidence=effective_ah_conf,
             arrow_length=arrow.length,
             arrow_confidence=arrow.confidence,
-            metadata=dict(arrow.metadata) if arrow.metadata else {},
+            metadata=metadata,
         )
 
     # =========================================================================
     # Core Resolution
     # =========================================================================
+
+    def _hinted_orientation(
+        self,
+        segment: ArrowSegment,
+        box_a: BoundingBox,
+        box_b: BoundingBox,
+        score_ab: OrientationScore,
+        score_ba: OrientationScore,
+    ) -> Optional[OrientationScore]:
+        """Pick the orientation whose target box holds the measured head.
+
+        Only applied to solid heads recorded from the filled representation
+        (``arrowhead_is_direction_hint``) and only when the head clearly sits
+        on one box and clearly not on the other.  Ambiguous heads keep the
+        normal weighted decision.
+        """
+        if not segment.metadata.get("arrowhead_is_direction_hint"):
+            return None
+        if not segment.arrowhead_candidates:
+            return None
+        hint = segment.arrowhead_candidates[0]
+        dist_a = self._distance_to_boundary(hint, box_a)
+        dist_b = self._distance_to_boundary(hint, box_b)
+        if min(dist_a, dist_b) > 10.0 or max(dist_a, dist_b) < 20.0:
+            return None
+        # The head is the arrow tip, so the arrow points into that box.
+        return score_ba if dist_a < dist_b else score_ab
 
     def _resolve_segment(
         self,
@@ -388,10 +455,22 @@ class ArrowDirectionResolver:
         )
         result.orientation_b_to_a = score_ba
 
+        # A solid head measured on the filled representation is decisive when
+        # it sits on exactly one endpoint box (see resolve_direction_for_pair).
+        hinted = self._hinted_orientation(
+            segment, node_a[2], node_b[2], score_ab, score_ba
+        )
+
         # Determine winner by margin
         result.margin = abs(score_ab.score - score_ba.score)
 
-        if score_ab.score > score_ba.score:
+        if hinted is score_ab:
+            winner = score_ab
+            loser = score_ba
+        elif hinted is score_ba:
+            winner = score_ba
+            loser = score_ab
+        elif score_ab.score > score_ba.score:
             winner = score_ab
             loser = score_ba
         else:

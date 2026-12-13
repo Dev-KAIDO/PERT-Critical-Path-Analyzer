@@ -618,8 +618,12 @@ class ReviewWorkflow:
         """
         if self._session is None:
             raise RuntimeError("No review session; analyze an image first")
+        # The session's reconstruction is the one its decisions were recorded
+        # against, so it takes precedence.  Normally both references are the
+        # same object; they only differ when a caller supplied an adjusted
+        # reconstruction (evaluation fixtures, import/merge flows).
         self._candidate = apply_review_decisions(
-            self._pipeline_result or self._session.reconstruction,
+            self._session.reconstruction or self._pipeline_result,
             self._session,
         )
         return self._candidate

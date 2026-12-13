@@ -240,9 +240,11 @@ class ArrowDetector(ArrowDetectorABC):
                 raw_segments, detection_image.shape, shape_result
             )
 
-            # Detect arrowheads and infer direction
+            # Detect arrowheads and infer direction.  Line geometry comes
+            # from the edge map, but the solid arrowhead shape needs the
+            # filled thresholded representation.
             arrows_with_heads = self._detect_arrowheads(
-                filtered, detection_image
+                filtered, detection_image, preprocessing_result.binary
             )
 
             # Merge collinear segments
@@ -254,6 +256,9 @@ class ArrowDetector(ArrowDetectorABC):
             # Associate with candidate nodes
             if shape_result and shape_result.candidate_nodes:
                 self._associate_with_candidates(assembled_arrows, shape_result.candidate_nodes)
+                self._drop_hints_inside_node_boxes(
+                    assembled_arrows, shape_result.candidate_nodes
+                )
 
             # Consolidate: dedup + AOA event-boundary validation
             final_arrows, rejected_arrows, stats = self._finalize_arrow_set(
@@ -777,13 +782,55 @@ class ArrowDetector(ArrowDetectorABC):
     # Arrowhead Detection
     # =========================================================================
 
+    @staticmethod
+    def _arrowhead_contour_mask(
+        image: np.ndarray,
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        """Build a filled, dark-background mask for arrowhead contours.
+
+        Contour analysis needs bright solid shapes on a dark background.
+        Source diagrams come in both polarities (light-on-dark generated
+        renderings, dark-on-light photographed paper), so normalise the
+        polarity before thresholding.  Using the filled representation is
+        what lets a solid arrowhead produce a real contour instead of the
+        open outline found on an edge map.
+        """
+        if image.ndim == 3:
+            gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+        else:
+            gray = image.copy()
+
+        if float(gray.mean()) > 127.0:
+            gray = cv2.bitwise_not(gray)
+
+        if len(np.unique(gray)) > 2:
+            _, binary = cv2.threshold(
+                gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU
+            )
+        else:
+            binary = gray
+
+        return gray, binary
+
     def _detect_arrowheads(
         self,
         segments: List[DetectedLineSegment],
         image: np.ndarray,
+        evidence_image: Optional[np.ndarray] = None,
     ) -> List[DetectedLineSegment]:
         """
         Detect arrowheads at segment endpoints.
+
+        ``image`` is the line-geometry representation (typically an edge map).
+        Arrowhead acceptance, confidence, and promotion are always measured on
+        this representation so those decisions stay stable.
+
+        ``evidence_image`` optionally supplies a filled foreground
+        representation.  A solid arrowhead is invisible on an edge map (only
+        its outline survives), so when the primary scan finds no head this
+        image is consulted for a *direction-only* hint.  The hint never
+        changes ``has_arrowhead`` or the arrow confidence; it only records
+        which endpoint carries the solid head for the direction resolver.
 
         Modifies segments in-place with arrowhead evidence.
         Returns the segments with arrowhead metadata populated.
@@ -795,12 +842,20 @@ class ArrowDetector(ArrowDetectorABC):
 
         # Ensure binary for contour analysis
         if len(np.unique(gray)) > 2:
-            _, binary = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+            _, binary = cv2.threshold(
+                gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU
+            )
         else:
             binary = gray.copy()
 
+        # Optional filled representation, used only as a direction hint.
+        hint_gray = None
+        hint_binary = None
+        if evidence_image is not None:
+            hint_gray, hint_binary = self._arrowhead_contour_mask(evidence_image)
+
         for seg in segments:
-            # Check both endpoints
+            # Primary evidence: same representation that produced the lines.
             ev_start = self._check_arrowhead_at_point(
                 seg.start, seg.end, binary, gray
             )
@@ -856,6 +911,48 @@ class ArrowDetector(ArrowDetectorABC):
                 seg.metadata["arrowhead_confidence"] = 0.0
                 seg.metadata["direction"] = "unknown"
 
+            # Keep the head coordinate, not just the "start"/"end" label.
+            # Segment merging re-derives the merged endpoints, so a label that
+            # referred to a member's own orientation can point at the wrong
+            # physical side after the group is combined.
+            if seg.metadata["has_arrowhead"]:
+                seg.metadata["arrowhead_point"] = (
+                    seg.end if seg.metadata["arrowhead_at"] == "end" else seg.start
+                )
+            else:
+                seg.metadata["arrowhead_point"] = None
+
+            # Direction-only hint from the filled representation.  Only the
+            # contour of a solid head is trusted here; the line-convergence
+            # fallback fires on any thick shaft or border junction and would
+            # invent a head on the wrong side.  A clear winner is required, so
+            # ambiguous thick ends fall back to boundary geometry.
+            seg.metadata["direction_arrowhead_point"] = None
+            seg.metadata["direction_arrowhead_confidence"] = 0.0
+            if hint_binary is not None and not seg.metadata["has_arrowhead"]:
+                hint_start = self._check_arrowhead_at_point(
+                    seg.start, seg.end, hint_binary, hint_gray,
+                    allow_convergence=False,
+                )
+                hint_end = self._check_arrowhead_at_point(
+                    seg.end, seg.start, hint_binary, hint_gray,
+                    allow_convergence=False,
+                )
+                if hint_start.confidence >= hint_end.confidence:
+                    hint_best, hint_point = hint_start, seg.start
+                else:
+                    hint_best, hint_point = hint_end, seg.end
+                hint_other = (
+                    hint_end if hint_best is hint_start else hint_start
+                )
+                if (hint_best.confidence > min_conf
+                        and hint_best.confidence
+                        >= 2.0 * max(hint_other.confidence, 0.05)):
+                    seg.metadata["direction_arrowhead_point"] = hint_point
+                    seg.metadata["direction_arrowhead_confidence"] = (
+                        hint_best.confidence
+                    )
+
         return segments
 
     def _check_arrowhead_at_point(
@@ -864,6 +961,7 @@ class ArrowDetector(ArrowDetectorABC):
         other_end: Point,
         binary: np.ndarray,
         gray: np.ndarray,
+        allow_convergence: bool = True,
     ) -> ArrowheadEvidence:
         """
         Check for arrowhead evidence at a specific endpoint.
@@ -954,7 +1052,10 @@ class ArrowDetector(ArrowDetectorABC):
         # Secondary heuristic: check for line convergence pattern
         # If no contour-based arrowhead found, check if there are multiple
         # dark pixels converging at the endpoint (V-shape pattern)
-        if best_evidence.confidence < self._config.arrowhead_min_confidence:
+        if (
+            allow_convergence
+            and best_evidence.confidence < self._config.arrowhead_min_confidence
+        ):
             conv_evidence = self._check_line_convergence(
                 endpoint, other_end, binary, x1, y1, x2, y2
             )
@@ -1319,13 +1420,21 @@ class ArrowDetector(ArrowDetectorABC):
         arrowhead_type = ArrowheadType.NONE
         arrowhead_conf = 0.0
         direction_label = "unknown"
+        arrowhead_point = None
+        direction_hint_point = None
+        direction_hint_conf = 0.0
 
         for s in group:
+            hint_conf = s.metadata.get("direction_arrowhead_confidence", 0.0) or 0.0
+            if hint_conf > direction_hint_conf:
+                direction_hint_conf = hint_conf
+                direction_hint_point = s.metadata.get("direction_arrowhead_point")
             if s.metadata.get("has_arrowhead", False):
                 if s.metadata.get("arrowhead_confidence", 0) > arrowhead_conf:
                     arrowhead_type = s.metadata.get("arrowhead_type", ArrowheadType.UNKNOWN)
                     arrowhead_conf = s.metadata.get("arrowhead_confidence", 0)
                     direction_label = s.metadata.get("direction", "unknown")
+                    arrowhead_point = s.metadata.get("arrowhead_point")
 
         # Determine the dominant direction
         total_dx = end_pt.x - start_pt.x
@@ -1347,7 +1456,10 @@ class ArrowDetector(ArrowDetectorABC):
                 "has_arrowhead": has_arrowhead,
                 "arrowhead_type": arrowhead_type,
                 "arrowhead_confidence": arrowhead_conf,
+                "arrowhead_point": arrowhead_point,
                 "direction": direction_label,
+                "direction_arrowhead_point": direction_hint_point,
+                "direction_arrowhead_confidence": direction_hint_conf,
                 "merged_from": segment_ids,
                 "merge_count": len(group),
             },
@@ -1356,6 +1468,92 @@ class ArrowDetector(ArrowDetectorABC):
     # =========================================================================
     # Arrow Assembly
     # =========================================================================
+
+    def _drop_hints_inside_node_boxes(
+        self,
+        arrows: List[DetectedArrow],
+        candidates: List[CandidateNode],
+    ) -> None:
+        """Discard head evidence that sits deep inside a node box.
+
+        A real arrow tip stops at (or just inside) the border facing the
+        shaft.  A triangular contour deep inside a box is a label glyph
+        corner, not a head, so direction must not follow it.
+
+        Both the filled-image direction hint and the edge-based head point
+        are checked.  The edge-based one is only *flagged*: it still counts
+        as an arrowhead for confidence and promotion, but the direction
+        resolver stops treating its position as a semantic cue.
+        """
+        for arrow in arrows:
+            evidence = arrow.evidence
+            if evidence is None:
+                evidence = arrow.evidence = {}
+            hint = evidence.get("direction_arrowhead_point")
+            if hint is not None:
+                exit_distance = self._buried_exit_distance(
+                    hint, arrow, candidates
+                )
+                if exit_distance is not None and exit_distance > 15.0:
+                    evidence["direction_arrowhead_point"] = None
+                    evidence["direction_arrowhead_confidence"] = 0.0
+
+            head = arrow.arrowhead_point
+            if head is not None:
+                exit_distance = self._buried_exit_distance(
+                    head, arrow, candidates
+                )
+                evidence["arrowhead_buried_in_node"] = bool(
+                    exit_distance is not None and exit_distance > 15.0
+                )
+
+    @staticmethod
+    def _buried_exit_distance(
+        point: Point,
+        arrow: DetectedArrow,
+        candidates: List[CandidateNode],
+    ) -> Optional[float]:
+        """Distance from ``point`` to the border of the box containing it.
+
+        Measured along the shaft, away from the tip.  ``None`` when the point
+        is not inside any candidate box (so the head is on a border or gap,
+        which is normal).
+        """
+        dx = arrow.end.x - point.x
+        dy = arrow.end.y - point.y
+        if abs(dx) < 1e-9 and abs(dy) < 1e-9:
+            dx = arrow.start.x - point.x
+            dy = arrow.start.y - point.y
+        norm = math.hypot(dx, dy)
+        if norm < 1e-9:
+            return None
+        ux, uy = dx / norm, dy / norm
+
+        shallowest = None
+        for cand in candidates:
+            bb = cand.bounding_box
+            if not (
+                bb.x <= point.x <= bb.x + bb.width
+                and bb.y <= point.y <= bb.y + bb.height
+            ):
+                continue
+            exit_distance = 1e9
+            if ux > 1e-6:
+                exit_distance = min(
+                    exit_distance, (bb.x + bb.width - point.x) / ux
+                )
+            elif ux < -1e-6:
+                exit_distance = min(exit_distance, (bb.x - point.x) / ux)
+            if uy > 1e-6:
+                exit_distance = min(
+                    exit_distance, (bb.y + bb.height - point.y) / uy
+                )
+            elif uy < -1e-6:
+                exit_distance = min(exit_distance, (bb.y - point.y) / uy)
+            exit_distance = max(0.0, exit_distance)
+            if shallowest is None or exit_distance < shallowest:
+                shallowest = exit_distance
+        return shallowest
 
     def _assemble_arrows(
         self, segments: List[DetectedLineSegment]
@@ -1371,9 +1569,36 @@ class ArrowDetector(ArrowDetectorABC):
         for seg in segments:
             has_head = seg.metadata.get("has_arrowhead", False)
             direction_label = seg.metadata.get("direction", "unknown")
+            hint_conf = (
+                seg.metadata.get("direction_arrowhead_confidence", 0.0) or 0.0
+            )
+            hint_pt = (
+                None if has_head
+                else seg.metadata.get("direction_arrowhead_point")
+            )
 
-            # Determine actual start/end based on direction
-            if direction_label == "end_to_start":
+            # Determine the head side from the measured coordinate when
+            # available.  The "start_to_end"/"end_to_start" label describes the
+            # member segment that produced the evidence; after merging, the
+            # group endpoints are re-derived and can be on the other side.
+            head_pt = seg.metadata.get("arrowhead_point") if has_head else None
+            if head_pt is None and hint_pt is not None:
+                if min(
+                    seg.start.distance_to(hint_pt),
+                    seg.end.distance_to(hint_pt),
+                ) <= 15.0:
+                    head_pt = hint_pt
+                else:
+                    # Hint belonged to a fragment in the middle of the merged
+                    # shaft; it cannot identify a physical end.
+                    hint_pt = None
+                    hint_conf = 0.0
+            if head_pt is not None:
+                if seg.start.distance_to(head_pt) <= seg.end.distance_to(head_pt):
+                    arrow_start, arrow_end = seg.end, seg.start
+                else:
+                    arrow_start, arrow_end = seg.start, seg.end
+            elif direction_label == "end_to_start":
                 arrow_start = seg.end
                 arrow_end = seg.start
             else:
@@ -1394,6 +1619,8 @@ class ArrowDetector(ArrowDetectorABC):
             # Arrowhead info
             ah_type = seg.metadata.get("arrowhead_type", ArrowheadType.NONE)
             ah_conf = seg.metadata.get("arrowhead_confidence", 0.0)
+            # Keep the shipped behaviour: the head is the merged arrow's tip
+            # endpoint, which is what the acceptance/promotion path expects.
             ah_point = arrow_end if has_head else None
 
             # Direction confidence
@@ -1438,6 +1665,12 @@ class ArrowDetector(ArrowDetectorABC):
                     "line_confidence": seg.confidence,
                     "arrowhead_confidence": ah_conf,
                     "direction_confidence": dir_conf,
+                    "direction_arrowhead_point": (
+                        arrow_end if hint_pt is not None else None
+                    ),
+                    "direction_arrowhead_confidence": (
+                        hint_conf if hint_pt is not None else 0.0
+                    ),
                 },
             )
             arrows.append(arrow)
