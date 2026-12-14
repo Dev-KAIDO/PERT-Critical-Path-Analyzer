@@ -675,6 +675,14 @@ class ArrowDetectionConfig:
     max_line_angle_deg: float = 180.0
     filter_rectangle_borders: bool = True
     rectangle_border_tolerance: int = 15
+    # Reject line segments whose midpoint lies inside a node box.  Those are
+    # text glyph strokes, not connectors; leaving them in lets them chain with
+    # real arrow fragments during merging.
+    filter_node_interior_segments: bool = True
+    node_interior_margin: int = 4
+    # A glyph stroke cannot be much longer than the box that holds it; a trunk
+    # crossing the box on a shared bus can, and must be kept.
+    node_interior_max_length_ratio: float = 1.5
 
     # Arrowhead detection
     arrowhead_detection_radius: int = 30
@@ -682,6 +690,18 @@ class ArrowDetectionConfig:
     arrowhead_min_area: int = 30
     arrowhead_max_area: int = 5000
     arrowhead_min_confidence: float = 0.10
+
+    # Shaft-taper direction hint.  Between two adjacent nodes the connector is
+    # often a short stub that carries a solid head; the filled foreground
+    # widens to roughly twice the shaft width just behind that head.  Reading
+    # which end widens decides the direction without touching acceptance.
+    filter_shaft_taper_direction: bool = True
+    shaft_taper_min_ratio: float = 2.0
+    shaft_taper_min_length: float = 15.0
+    shaft_taper_max_length: float = 110.0
+    # A peak wider than this is a box border or a text stroke, not a head.
+    shaft_taper_max_peak_width: float = 19.0
+    shaft_taper_end_zone: float = 0.38
 
     # Segment merging
     merge_angle_tolerance_deg: float = 15.0

@@ -855,6 +855,158 @@ class TestSegmentMerging:
         assert count == 0
 
 
+class TestNodeInteriorFilter:
+    """Glyph strokes inside a node box must not survive as connectors."""
+
+    def setup_method(self):
+        self.detector = ArrowDetector()
+        self.shape_result = ShapeDetectionResult(
+            candidate_nodes=[
+                CandidateNode(
+                    shape_type=ShapeType.RECTANGLE,
+                    bounding_box=BoundingBox(100.0, 100.0, 120.0, 80.0),
+                    position=Point(160.0, 140.0),
+                    confidence=0.9,
+                )
+            ]
+        )
+
+    @staticmethod
+    def _segment(x1, y1, x2, y2):
+        length = math.hypot(x2 - x1, y2 - y1)
+        angle = math.degrees(math.atan2(y2 - y1, x2 - x1)) % 180.0
+        return DetectedLineSegment(
+            start=Point(x1, y1),
+            end=Point(x2, y2),
+            angle_deg=angle,
+            length=length,
+        )
+
+    def test_glyph_stroke_inside_box_rejected(self):
+        # A text stroke that starts on the left border and ends inside: one
+        # endpoint escapes the inset region, the midpoint does not.
+        seg = self._segment(102.0, 140.0, 140.0, 140.0)
+        reason = self.detector._should_reject_segment(
+            seg, (400, 400), self.shape_result
+        )
+        assert reason == "node_interior"
+
+    def test_short_stroke_fully_inside_rejected(self):
+        seg = self._segment(150.0, 140.0, 175.0, 140.0)
+        assert self.detector._is_inside_node_interior(seg, self.shape_result)
+
+    def test_connector_in_gap_kept(self):
+        seg = self._segment(225.0, 140.0, 260.0, 140.0)
+        assert not self.detector._is_inside_node_interior(seg, self.shape_result)
+
+    def test_connector_meeting_border_kept(self):
+        # Shaft starts exactly on the right border and runs outward.
+        seg = self._segment(220.0, 140.0, 245.0, 140.0)
+        assert not self.detector._is_inside_node_interior(seg, self.shape_result)
+
+    def test_long_trunk_crossing_box_kept(self):
+        # A bus trunk passes through the middle of the box; its midpoint is
+        # inside, but it is far longer than the label box, so it is a connector.
+        seg = self._segment(160.0, 40.0, 160.0, 240.0)
+        assert not self.detector._is_inside_node_interior(seg, self.shape_result)
+
+    def test_filter_can_be_disabled(self):
+        detector = ArrowDetector(
+            ArrowDetectionConfig(filter_node_interior_segments=False)
+        )
+        seg = self._segment(150.0, 140.0, 175.0, 140.0)
+        assert (
+            detector._should_reject_segment(seg, (400, 400), self.shape_result)
+            is None
+        )
+
+
+class TestShaftTaperDirection:
+    """The widening at the head end decides the direction of short stubs."""
+
+    SHAPE = (200, 200)
+
+    def setup_method(self):
+        self.detector = ArrowDetector()
+
+    @staticmethod
+    def _stub(head_at_end: bool, shaft_half: int = 2, head_half: int = 7):
+        """Draw a thin stub with a solid triangular head at one end."""
+        image = np.zeros((200, 200), dtype=np.uint8)
+        x0, x1 = 20, 90
+        cv2.line(image, (x0, 100), (x1 - 14, 100), 255, shaft_half * 2 + 1)
+        if head_at_end:
+            pts = np.array([[x1 - 16, 100 - head_half], [x1 - 16, 100 + head_half], [x1, 100]])
+        else:
+            pts = np.array([[x0, 100], [x0 + 16, 100 - head_half], [x0 + 16, 100 + head_half]])
+        cv2.fillPoly(image, [pts], 255)
+        return image
+
+    @classmethod
+    def _stub_pair(cls, head_at_end: bool = True):
+        """Filled stub plus the edge map the line scan actually sees."""
+        filled = cls._stub(head_at_end=head_at_end)
+        edges = cv2.Canny(filled, 50, 150)
+        return edges, filled
+
+    @staticmethod
+    def _segment(x0=20.0, x1=90.0, y=100.0):
+        return DetectedLineSegment(
+            start=Point(x0, y),
+            end=Point(x1, y),
+            angle_deg=0.0,
+            length=abs(x1 - x0),
+        )
+
+    def test_head_at_end(self):
+        binary = self._stub(head_at_end=True)
+        result = self.detector._shaft_taper_direction(self._segment(), binary)
+        assert result is not None
+        point, confidence = result
+        assert point == Point(90.0, 100.0)
+        assert 0.0 < confidence <= 0.75
+
+    def test_head_at_start(self):
+        binary = self._stub(head_at_end=False)
+        result = self.detector._shaft_taper_direction(self._segment(), binary)
+        assert result is not None
+        point, _ = result
+        assert point == Point(20.0, 100.0)
+
+    def test_flat_shaft_has_no_direction(self):
+        image = np.zeros((200, 200), dtype=np.uint8)
+        cv2.line(image, (20, 100), (90, 100), 255, 5)
+        assert self.detector._shaft_taper_direction(self._segment(), image) is None
+
+    def test_very_wide_peak_is_a_border_not_a_head(self):
+        # A block wider than shaft_taper_max_peak_width is a box border.
+        image = np.zeros((200, 200), dtype=np.uint8)
+        cv2.line(image, (20, 100), (70, 100), 255, 5)
+        cv2.rectangle(image, (66, 87), (76, 113), 255, -1)
+        assert self.detector._shaft_taper_direction(self._segment(), image) is None
+
+    def test_trunk_longer_than_limit_skipped(self):
+        binary = self._stub(head_at_end=True)
+        seg = self._segment(x0=0.0, x1=160.0)
+        assert self.detector._shaft_taper_direction(seg, binary) is None
+
+    def test_hint_recorded_on_segment_metadata(self):
+        edges, filled = self._stub_pair(head_at_end=True)
+        seg = self._segment()
+        self.detector._detect_arrowheads([seg], edges, filled)
+        assert seg.metadata["direction_arrowhead_point"] == Point(90.0, 100.0)
+        assert seg.metadata["direction_arrowhead_source"] == "shaft_taper"
+
+    def test_hint_disabled_by_config(self):
+        detector = ArrowDetector(
+            ArrowDetectionConfig(filter_shaft_taper_direction=False)
+        )
+        edges, filled = self._stub_pair(head_at_end=True)
+        seg = self._segment()
+        detector._detect_arrowheads([seg], edges, filled)
+        assert seg.metadata.get("direction_arrowhead_source") != "shaft_taper"
+
+
 # =============================================================================
 # Test Node Association
 # =============================================================================

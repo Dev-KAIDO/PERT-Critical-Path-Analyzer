@@ -718,7 +718,53 @@ class ArrowDetector(ArrowDetectorABC):
             if self._is_shape_border(seg, shape_result):
                 return "shape_border"
 
+        # Node-interior filter: a segment whose midpoint sits inside a node box
+        # is a text/glyph stroke, not a connector.  These strokes are collinear
+        # with real horizontal arrows, so leaving them in lets the merge step
+        # chain text across a whole row of boxes.
+        if self._config.filter_node_interior_segments and shape_result:
+            if self._is_inside_node_interior(seg, shape_result):
+                return "node_interior"
+
         return None
+
+    def _is_inside_node_interior(
+        self,
+        seg: DetectedLineSegment,
+        shape_result: ShapeDetectionResult,
+    ) -> bool:
+        """Return True when the segment midpoint sits inside one node box.
+
+        Testing the midpoint (rather than both endpoints) is what separates a
+        glyph stroke from a connector: text fragments often touch a box edge,
+        so one endpoint can escape the inset region, but the middle of the
+        stroke is still deep inside the box.  A shaft that merely meets the
+        border has its midpoint out in the gap.  The box is inset by
+        ``node_interior_margin`` so border-hugging geometry is preserved.
+
+        Length matters as much as position.  A trunk that runs past several
+        boxes on a shared bus has its midpoint inside whichever box it crosses,
+        yet it is a real connector.  A glyph stroke, by contrast, cannot be
+        longer than the label box that contains it, so only segments bounded by
+        ``node_interior_max_length_ratio`` times the box size are treated as
+        text.
+        """
+        margin = max(0, int(self._config.node_interior_margin))
+        ratio = max(0.0, float(self._config.node_interior_max_length_ratio))
+        mid_x = (seg.start.x + seg.end.x) / 2.0
+        mid_y = (seg.start.y + seg.end.y) / 2.0
+        for node in shape_result.candidate_nodes:
+            bb = node.bounding_box
+            if bb.width <= 2 * margin or bb.height <= 2 * margin:
+                continue
+            if seg.length > ratio * max(bb.width, bb.height):
+                continue
+            if (
+                bb.x + margin <= mid_x <= bb.x + bb.width - margin
+                and bb.y + margin <= mid_y <= bb.y + bb.height - margin
+            ):
+                return True
+        return False
 
     def _is_on_image_border(
         self, seg: DetectedLineSegment, img_w: int, img_h: int
@@ -811,6 +857,89 @@ class ArrowDetector(ArrowDetectorABC):
             binary = gray
 
         return gray, binary
+
+    def _shaft_taper_direction(
+        self,
+        seg: DetectedLineSegment,
+        binary: np.ndarray,
+    ) -> Optional[Tuple[Point, float]]:
+        """Decide which end of a short connector carries a solid head.
+
+        Between two adjacent nodes the connector is a thin stub; a solid
+        arrowhead widens it to roughly twice the shaft width just behind the
+        tip.  Sampling the perpendicular foreground width along the stub
+        therefore locates the head end without needing a contour.
+
+        The measurement is deliberately restricted to short stubs: a trunk
+        that runs past several nodes crosses their borders, and a border is a
+        much wider peak than a head.  Peaks wider than
+        ``shaft_taper_max_peak_width`` are rejected for the same reason, so
+        this never fires on a box outline.
+
+        Returns ``(head_point, confidence)`` or ``None`` when the profile is
+        flat or ambiguous.  Direction only: it never promotes an arrow.
+        """
+        dx = seg.end.x - seg.start.x
+        dy = seg.end.y - seg.start.y
+        length = (dx * dx + dy * dy) ** 0.5
+        if not (
+            self._config.shaft_taper_min_length
+            <= length
+            <= self._config.shaft_taper_max_length
+        ):
+            return None
+
+        steps = 40
+        span = 13.0
+        ux, uy = dx / length, dy / length
+        px, py = -uy, ux
+        height, width = binary.shape[:2]
+        profile = np.zeros(steps + 1, dtype=float)
+        for i in range(steps + 1):
+            t = i / steps
+            cx = seg.start.x + dx * t
+            cy = seg.start.y + dy * t
+            count = 0
+            for off in np.arange(-span, span + 0.25, 0.5):
+                xx = int(round(cx + px * off))
+                yy = int(round(cy + py * off))
+                if 0 <= yy < height and 0 <= xx < width:
+                    count += int(binary[yy, xx] > 0)
+            profile[i] = count / 2.0
+
+        # The outer margins are the node borders themselves; keep them out.
+        lo = int(0.18 * steps)
+        hi = int(0.82 * steps)
+        if hi <= lo:
+            return None
+        core = profile[lo:hi + 1]
+        shaft = float(np.median(core))
+        if shaft < 1.0:
+            return None
+        peak_index = int(np.argmax(core))
+        peak = float(core[peak_index])
+        if peak > self._config.shaft_taper_max_peak_width:
+            return None
+        ratio = peak / shaft
+        if ratio < self._config.shaft_taper_min_ratio:
+            return None
+
+        position = (peak_index + lo) / steps
+        zone = self._config.shaft_taper_end_zone
+        if position >= 1.0 - zone:
+            head = seg.end
+        elif position <= zone:
+            head = seg.start
+        else:
+            return None
+
+        # A cleaner widening is stronger evidence; cap well below certainty
+        # because this only ever steers orientation, never acceptance.
+        confidence = min(
+            0.75,
+            0.30 + 0.15 * (ratio - self._config.shaft_taper_min_ratio),
+        )
+        return head, confidence
 
     def _detect_arrowheads(
         self,
@@ -929,7 +1058,25 @@ class ArrowDetector(ArrowDetectorABC):
             # ambiguous thick ends fall back to boundary geometry.
             seg.metadata["direction_arrowhead_point"] = None
             seg.metadata["direction_arrowhead_confidence"] = 0.0
+            seg.metadata["direction_arrowhead_source"] = None
+            # Shaft taper is the strongest direction signal available for the
+            # short stubs between adjacent nodes: the filled shaft widens just
+            # behind a solid head, so only one end matches.  It is measured on
+            # the same filled representation but needs no contour, which is
+            # why it stays decisive where the contour scan fires at both ends.
             if hint_binary is not None and not seg.metadata["has_arrowhead"]:
+                if self._config.filter_shaft_taper_direction:
+                    taper = self._shaft_taper_direction(seg, hint_binary)
+                    if taper is not None:
+                        taper_point, taper_conf = taper
+                        seg.metadata["direction_arrowhead_point"] = taper_point
+                        seg.metadata["direction_arrowhead_confidence"] = taper_conf
+                        seg.metadata["direction_arrowhead_source"] = "shaft_taper"
+            if (
+                hint_binary is not None
+                and not seg.metadata["has_arrowhead"]
+                and seg.metadata["direction_arrowhead_point"] is None
+            ):
                 hint_start = self._check_arrowhead_at_point(
                     seg.start, seg.end, hint_binary, hint_gray,
                     allow_convergence=False,
@@ -952,6 +1099,7 @@ class ArrowDetector(ArrowDetectorABC):
                     seg.metadata["direction_arrowhead_confidence"] = (
                         hint_best.confidence
                     )
+                    seg.metadata["direction_arrowhead_source"] = "contour"
 
         return segments
 
